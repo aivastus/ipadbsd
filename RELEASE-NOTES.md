@@ -1,6 +1,6 @@
 # Release Notes
 
-## v0.1.0 — NetBSD `evbarm` on iPad 2: feasibility snapshot
+## v26.11.28.2056 — NetBSD `evbarm` on iPad 2: feasibility snapshot
 
 **Date:** 2026-11-28
 **Status:** research notes only — there is no bootable NetBSD port yet.
