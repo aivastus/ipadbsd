@@ -1,5 +1,55 @@
 # Release Notes
 
+## v26.11.28.2312 — AIC1 and A5 timer: findings and kernel changes
+
+**Date:** 2026-11-28
+**Status:** both kernel milestones compile for `earmv7hf`; nothing has been
+booted on the hardware.
+
+### Correction
+
+The first snapshot said NetBSD's `apple_intc.c` targeted the M1's AIC2 layout
+and that the A5's AIC1 needed a new driver. That was wrong. The existing driver
+is an AIC1 driver (event `0x2004`, affinity `0x3000`, masks `0x4100`/`0x4180`);
+it was only excluded from 32-bit ARM because `files.apple` is included from
+`files.generic64`. The stale claim above is left in place because it was
+published.
+
+### What changed
+
+- APPLE_A5 now builds NetBSD's existing Apple AIC driver instead of a
+  board-local duplicate, matched as `aic,1`, registering as a PIC and supplying
+  `pic_splfuncs`.
+- Three arm32 accommodations in the shared driver: the `aic,1` compatible, an
+  `I32_bit` interrupt mask instead of the arm64 `DAIF_I|DAIF_F`, and compiling
+  the generic-timer FIQ hooks only for `aarch64` (the A5 has no generic timer).
+- The tick comes from the AIC1's own 24 MHz timebase and per-CPU one-shot
+  countdown, with the one-shot expiry arriving as AIC event type 7. The
+  timecounter is `apple-aic-timer`; `hardclock()` runs from the event handler.
+
+### Why not the watchdog
+
+The watchdog counter at `0x3f103020` runs at 24 MHz and its reset works, but its
+interrupt half never latches on this block: `IRQ_STATUS` stays clear and AIC
+hardware line 4 never fires, across every control/value combination tried by
+the Linux A5 port. It cannot be the tick source.
+
+### Verification
+
+- `APPLE_A5` (`earmv7hf`) builds clean: 2,002,404 bytes, SHA-256
+  `c87010b3353d45651c0578d269e8686215d3d1e5101cc7eb15a7b35f7fafc434`.
+- `GENERIC64` (`aarch64`) also builds clean, so the shared driver edits are not
+  arm32-only breakage.
+- The image contains `": Apple AIC (%u IRQs, 1 FIQ)"`, `apple-aic-timer` and
+  `apple_a5: 24 MHz AIC timer, %d Hz tick`.
+
+### Still not done
+
+No hardware boot, no proof that the AIC attaches on device or that event type 7
+is delivered, no TODR, no SMP, and the `kloader`/`iBEC` hand-off is still
+unexercised. Details and open risks: [AIC1 and the A5
+timer](docs/netbsd-a5-aic-and-timer.md).
+
 ## v26.11.28.2056 — NetBSD `evbarm` on iPad 2: feasibility snapshot
 
 **Date:** 2026-11-28
