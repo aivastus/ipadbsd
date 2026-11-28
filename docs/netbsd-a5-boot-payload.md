@@ -193,6 +193,37 @@ only the encodings this trampoline uses. It also caught a real bug during
 development: the first version re-read the entry address from the parameter
 block after the copy, which by then contained kernel bytes.
 
+### How it was checked in an emulator
+
+`tools/test-a5-qemu.py` runs the composite payload in `qemu-system-arm`. A
+small harness (`tools/a5-emu-harness.S`) stands in for the loader: it
+identity-maps 4 GiB, turns the MMU, D-cache and I-cache on, reads SCTLR back
+to confirm they stayed on, sets `r0 = 0`, `r1 = 0xffffffff`, `r2 = 0x81000000`
+and enters `0x80008000`. The driver then uses QEMU's gdb stub to stop on the
+first instruction of the relocated kernel, check the entry registers, and read
+the 2,359,232 bytes at `0x80000040` back out to compare with the staged image.
+
+The run uses `-M virt,highmem=off -m 2048` because `virt` puts RAM at
+`0x40000000`, so 2 GiB of low RAM is what makes `0x80008000` real memory. The
+CPU model is Cortex-A7; `virt` does not offer the A5's Cortex-A9, and the
+maintenance instructions are the same.
+
+```text
+stopped at pc=0x80000040
+entry registers: r0=0x0 r1=0xffffffff r2=0x81000000
+relocated image 2359232 bytes: sha256 7abf822e...e869e51a
+relocated image matches the staged kernel
+one step from entry: pc=0x80000044
+PASS
+```
+
+This is stronger than the interpreter: QEMU decodes the instructions instead
+of a hand-written decoder, the trampoline runs with the MMU and caches
+enabled, and execution continues into the relocated kernel. It still does not
+exercise a cache: QEMU does not model Cortex-A7/A9 caches, so `DCCIMVAC` and
+`ICIALLU` execute but have no lines to act on. A stale-line or write-back bug
+would not show up here.
+
 ### Still unverified for the trampoline
 
 - Whether the loader really loads at `0x80008000` and branches there with `r2`
@@ -203,6 +234,7 @@ block after the copy, which by then contained kernel bytes.
   caches on still sees the copied stage 2 and the relocated kernel. The
   maintenance is by virtual address, which assumes the loader leaves the MMU
   off or identity-mapped so VA equals PA; a non-identity mapping in place at
-  hand-off would defeat it.
+  hand-off would defeat it. The emulator run above executes this path with the
+  MMU and caches enabled, but with no cache model behind those bits.
 - Whether `0x80400000` is free in the loader's memory map; it is unused by the
   payload and above everything the trampoline writes.

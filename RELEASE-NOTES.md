@@ -1,5 +1,38 @@
 # Release Notes
 
+## v26.11.28.2348 — Trampoline run under qemu-system-arm
+
+**Date:** 2026-11-29
+**Status:** executed in an emulator; still not run on the iPad.
+
+### Summary
+
+`tools/test-a5-qemu.py` loads the composite payload at `0x80008000` in
+`qemu-system-arm` and uses `tools/a5-emu-harness.S` to turn the MMU, D-cache
+and I-cache on before entering it with the loader's registers. A gdb-stub
+driver stops on the first instruction of the relocated kernel, checks
+`r0`/`r1`/`r2`, and reads all 2,359,232 bytes at `0x80000040` back out.
+
+The run passes: the trampoline executes with caches enabled, the relocated
+image matches the staged kernel byte for byte (SHA-256
+`7abf822e...e869e51a`, the manifest's image hash), and execution continues into
+it one instruction. Because `virt` puts RAM at `0x40000000`, `0x80008000` is
+only memory with 2 GiB of low RAM, and the CPU model is Cortex-A7 because
+`virt` has no Cortex-A9.
+
+### Limits
+
+QEMU does not model the caches. The maintenance instructions are decoded and
+executed without fault, but there are no lines to clean or invalidate, so a
+stale-line or write-back bug would not appear here. That still needs hardware
+or a cache-modelling emulator. The loader contract (load at `0x80008000`,
+branch there with `r2`) is exercised by a stand-in harness, not observed.
+
+### Verification
+
+Driver exit status 0, with the checks above; details and the full output are in
+[A5 boot payload](docs/netbsd-a5-boot-payload.md).
+
 ## v26.11.28.2332 — Cache maintenance in the trampoline
 
 **Date:** 2026-11-28

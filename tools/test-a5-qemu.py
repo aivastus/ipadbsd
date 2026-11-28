@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+"""Run the A5 trampoline payload in qemu-system-arm and check the hand-off.
+
+The payload is placed at 0x80008000, where the loader puts it, and a small
+harness (tools/a5-emu-harness.S) at 0x70000000 enables the MMU, the D-cache
+and the I-cache before entering the trampoline with the loader's registers.
+The run is then stopped on the first instruction of the relocated kernel so
+the entry registers and the whole relocated image can be checked.
+
+This is an execution check, not a cache-model check: QEMU does not model
+Cortex-A7/A9 caches, so the maintenance instructions are decoded and executed
+(an invalid encoding would fault before the kernel entry is reached) but
+their effect on a real cache cannot be observed here.
+"""
+
+import argparse
+import hashlib
+import pathlib
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = pathlib.Path(__file__).resolve().parent
+TRAMP_LOAD = 0x80008000
+HARNESS_LOAD = 0x70000000
+KERNEL_OFF = 0x1000
+PARAMS = 0x80008FE0
+ENTRY = 0x80000040
+DTB_ADDR = 0x81000000
+PARAM_MAGIC = 0x52543541
+
+
+class Rsp:
+    """Minimal gdb remote serial protocol client."""
+
+    def __init__(self, sock):
+        self.sock = sock
+        self.buf = b""
+
+    def _fill(self, count):
+        while len(self.buf) < count:
+            chunk = self.sock.recv(65536)
+            if not chunk:
+                raise EOFError("gdb stub closed the connection")
+            self.buf += chunk
+
+    def _take(self, count):
+        self._fill(count)
+        data, self.buf = self.buf[:count], self.buf[count:]
+        return data
+
+    def _packet(self):
+        while True:
+            byte = self._take(1)
+            if byte in (b"+", b"-"):
+                continue
+            if byte != b"$":
+                continue
+            data = bytearray()
+            while True:
+                char = self._take(1)
+                if char == b"#":
+                    self._take(2)
+                    break
+                data += char
+            if data[:1] == b"O" and len(data) > 1 and len(data) % 2 == 1 and all(
+                chr(byte) in "0123456789abcdefABCDEF" for byte in data[1:]
+            ):  # console output, not the "OK" reply
+                sys.stdout.write(bytes.fromhex(data[1:].decode()).decode(errors="replace"))
+                sys.stdout.flush()
+                continue
+            self.sock.sendall(b"+")
+            return data.decode()
+
+    def cmd(self, text):
+        payload = text.encode()
+        self.sock.sendall(b"$" + payload + b"#" + f"{sum(payload) & 0xFF:02x}".encode())
+        reply = self._packet()
+        if reply.startswith("E") and len(reply) <= 3:
+            raise RuntimeError(f"stub rejected {text!r}: {reply}")
+        return reply
+
+    def regs(self):
+        raw = bytes.fromhex(self.cmd("g"))
+        if len(raw) < 64:
+            raise RuntimeError(f"short register packet ({len(raw)} bytes)")
+        return list(struct.unpack_from("<16I", raw, 0))
+
+    def read(self, addr, length, chunk=0x1000):
+        out = bytearray()
+        while length:
+            size = min(chunk, length)
+            out += bytes.fromhex(self.cmd(f"m{addr:x},{size:x}"))
+            addr += size
+            length -= size
+        return bytes(out)
+
+
+def free_port():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def build_harness(workdir):
+    obj = workdir / "a5-emu-harness.o"
+    binary = workdir / "a5-emu-harness.bin"
+    subprocess.run(
+        ["clang", "--target=armv7-none-eabi", "-march=armv7-a", "-mfloat-abi=soft",
+         "-c", str(HERE / "a5-emu-harness.S"), "-o", str(obj)],
+        check=True,
+    )
+    subprocess.run(
+        [sys.executable, str(HERE / "elf-section.py"), ".text.start",
+         str(obj), str(binary)],
+        check=True,
+    )
+    return binary
+
+
+def connect(port, deadline, process=None):
+    while time.monotonic() < deadline:
+        if process is not None and process.poll() is not None:
+            raise RuntimeError("qemu exited before the gdb stub was reachable")
+        try:
+            sock = socket.create_connection(("127.0.0.1", port), timeout=2)
+            sock.settimeout(None)
+            return sock
+        except OSError:
+            time.sleep(0.05)
+    raise TimeoutError("could not connect to the gdb stub")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--payload", required=True)
+    parser.add_argument("--dtb", help="DTB to place at 0x81000000")
+    parser.add_argument("--qemu", default="qemu-system-arm")
+    parser.add_argument("--cpu", default="cortex-a7",
+                        help="CPU model; virt offers a7/a15, not the A5's a9")
+    parser.add_argument("--timeout", type=float, default=120.0)
+    parser.add_argument("--log", help="keep the emulator log here")
+    args = parser.parse_args()
+
+    payload_path = pathlib.Path(args.payload).resolve()
+    payload = payload_path.read_bytes()
+    magic, src, dst, length = struct.unpack_from("<IIII", payload, PARAMS - TRAMP_LOAD)
+    expected = payload[KERNEL_OFF : KERNEL_OFF + length]
+
+    workdir = pathlib.Path(tempfile.mkdtemp(prefix="a5-qemu-"))
+    harness = build_harness(workdir)
+    log_path = pathlib.Path(args.log) if args.log else workdir / "qemu.log"
+    port = free_port()
+
+    command = [
+        args.qemu, "-M", "virt,highmem=off", "-cpu", args.cpu, "-m", "2048",
+        "-nographic", "-no-reboot",
+        "-semihosting-config", "enable=on,target=native",
+        "-gdb", f"tcp:127.0.0.1:{port}", "-S",
+        "-device", f"loader,file={payload_path},addr={TRAMP_LOAD:#x},force-raw=on",
+        "-device", f"loader,file={harness},addr={HARNESS_LOAD:#x},force-raw=on",
+    ]
+    if args.dtb:
+        command += ["-device",
+                    f"loader,file={pathlib.Path(args.dtb).resolve()},addr={DTB_ADDR:#x},force-raw=on"]
+
+    print("running:", " ".join(command))
+    log = open(log_path, "wb")
+    process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
+    failure = None
+    rsp = None
+    try:
+        sock = connect(port, time.monotonic() + 30, process)
+        sock.settimeout(args.timeout)
+        rsp = Rsp(sock)
+
+        loaded = rsp.read(TRAMP_LOAD, 64)
+        if loaded != payload[:64]:
+            raise AssertionError("payload was not loaded at 0x80008000 intact")
+
+        if magic != PARAM_MAGIC:
+            raise AssertionError(f"parameter magic is {magic:#x}, expected {PARAM_MAGIC:#x}")
+        if dst != ENTRY or src != TRAMP_LOAD + KERNEL_OFF:
+            raise AssertionError(f"unexpected parameters: src={src:#x} dst={dst:#x}")
+        if len(expected) != length:
+            raise AssertionError("staged kernel is truncated")
+
+        rsp.cmd("Pf=00000070")  # PC = 0x70000000, the harness
+        if rsp.cmd(f"Z1,{ENTRY:x},4") not in ("OK", ""):
+            rsp.cmd(f"Z0,{ENTRY:x},4")
+
+        deadline = time.monotonic() + args.timeout
+        while time.monotonic() < deadline:
+            reply = rsp.cmd("c")
+            if reply[:1] in ("T", "S"):
+                break
+            raise RuntimeError(f"unexpected continue reply {reply!r}")
+        else:
+            raise TimeoutError("guest never reached the kernel entry")
+
+        registers = rsp.regs()
+        print(f"stopped at pc={registers[15]:#x}")
+        if registers[15] != ENTRY:
+            raise AssertionError(f"stopped at {registers[15]:#x}, not the kernel entry")
+        if (registers[0], registers[1], registers[2]) != (0, 0xFFFFFFFF, DTB_ADDR):
+            raise AssertionError(
+                "entry registers are r0={:#x} r1={:#x} r2={:#x}".format(*registers[:3])
+            )
+        print("entry registers: r0=0x0 r1=0xffffffff r2=0x81000000")
+
+        relocated = rsp.read(ENTRY, length, chunk=0x1000)
+        want = hashlib.sha256(expected).hexdigest()
+        got = hashlib.sha256(relocated).hexdigest()
+        print(f"relocated image {length} bytes: sha256 {got}")
+        if got != want:
+            raise AssertionError("relocated image does not match the staged kernel")
+        print("relocated image matches the staged kernel")
+
+        rsp.cmd(f"z1,{ENTRY:x},4")
+        reply = rsp.cmd("s")
+        after = rsp.regs()
+        print(f"one step from entry: {reply} pc={after[15]:#x}")
+    except Exception as exc:  # noqa: BLE001 - report the reason for the failure
+        failure = exc
+    finally:
+        if rsp is not None:
+            try:
+                rsp.cmd("k")  # ask the stub to quit, so QEMU exits cleanly
+            except Exception:  # noqa: BLE001 - shutdown is best effort
+                pass
+        try:
+            process.terminate()
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+        log.close()
+
+    print(f"emulator log: {log_path}")
+    if log_path.stat().st_size:
+        print("--- emulator log ---")
+        print(log_path.read_text(errors="replace").rstrip())
+        print("--------------------")
+    if failure is not None:
+        print(f"FAIL: {failure}")
+        return 1
+    print("PASS")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
