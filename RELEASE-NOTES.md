@@ -1,0 +1,103 @@
+# Release Notes
+
+## v0.1.0 — NetBSD `evbarm` on iPad 2: feasibility snapshot
+
+**Date:** 2026-11-28
+**Status:** research notes only — there is no bootable NetBSD port yet.
+
+### Summary
+
+These are the first public notes from an effort to run NetBSD on the Apple A5-based
+iPad 2. They record what has been verified on the hardware, the boot path that should
+work unchanged, and the kernel work that is actually required. No kernel code is
+included in this release.
+
+### Target hardware
+
+- iPad 2 (Wi-Fi + 3G), model `A1396`, identifier `iPad2,2`, board `K94AP`
+- Apple A5 `S5L8940X`: dual-core Cortex-A9 at 1 GHz, 512 MB RAM, 1024×768 display
+- Stock iOS 9.3.5, jailbroken; the BootROM is never modified
+
+### Why NetBSD
+
+NetBSD still treats 32-bit ARMv7 (`earmv7hf`) as a first-class FDT platform, with a
+clean MI/MD split. FreeBSD is winding down 32-bit `armv7`, and OpenBSD has no A5
+platform support, so NetBSD is the only BSD where an A5 port is a realistic target.
+It also already has `sys/arch/arm/apple/`, written for M1 (`aarch64`) but
+conceptually aligned with FDT-driven Apple SoCs.
+
+### Boot path
+
+The chain is the same one already proven for Linux on this hardware:
+
+```text
+iOS (jailbroken)
+  └─► kloader ─► signature-patched iBEC ─► NetBSD evbarm kernel + DTB
+```
+
+- The patched `iBEC` already contains Apple's NAND, FTL and HFS+ code, so it can load
+  a NetBSD kernel from iOS's own partition straight into RAM. NetBSD needs no Apple
+  storage driver just to boot.
+- A RAM root (`md(4)`) is enough for Stage 1, so a root filesystem is not a blocker.
+- Any panic or hang ends in a watchdog reset back to iOS, which makes kernel
+  development on the device low-risk.
+- Selection between Linux and NetBSD is a matter of which `iBEC`/kernel payload
+  `kloader` is pointed at, or of pushing either kernel over USB via `kDFU`.
+
+### Stage 1 — boot to `/bin/sh` on the framebuffer (feasible)
+
+Reusable from NetBSD as-is:
+
+- `simplefb` — 1024×768 console driven from the FDT framebuffer node
+- `arml2cc` — PL310 L2 cache controller
+- `md(4)` — embedded RAM root filesystem
+
+Still to write:
+
+1. **FDT platform glue** for `apple,s5l8940x` (memory map, early console).
+2. **AIC1 interrupt controller + 24 MHz timer.** The existing
+   `sys/arch/arm/apple/apple_intc.c` targets the M1's AIC2 register layout; A5's
+   AIC1 is 32-bit with an integrated timer.
+3. **Watchdog / clocksource** at `0x3f103020` (24 MHz counter). It doubles as a
+   clean `reboot` back into iOS.
+4. **Dialog D1946 PMU charger init** on I2C0 (`0x3c`). `iBEC` leaves the USB current
+   limit at 100 mA while the tablet draws roughly 500–750 mA, so the charger has to
+   be armed early or a tethered unit slowly drains even while plugged in.
+
+### Stage 2 — I/O is the hard part
+
+On Linux, `dwc2` in peripheral mode plus CDC-ACM/CDC-ECM gives a serial console and
+Ethernet over the 30-pin cable. **NetBSD's `dwctwo` is host-mode only**, and NetBSD
+has no production USB peripheral/gadget stack, so the Linux workflow does not carry
+over. The three options, best first:
+
+1. **A5 Wi-Fi** (`sdhci-apple-s5l` + `bwfm`). NetBSD ships `sdhc(4)` and `bwfm(4)`,
+   but Apple's SDIO host and BCM4329 firmware need four quirks: the host reports
+   SDHCI v3.00 while behaving as v2.00 (Host Control 2 kills the card clock); the
+   SDIO CIS omits `FUNCE` and function tuples; the dual-bank data buffer is not
+   reset by DAT reset or PMGR power cycling and drifts one word out of sync after
+   read errors; and the firmware is a `minioctl` build using `wl_bss_info` v108.
+2. **USB host mode** through a Camera Connection Kit — needs a `phy-apple-s5l-usb`
+   driver for a keyboard or USB Ethernet adapter. USB host mode is not finished on
+   the Linux side either.
+3. **30-pin UART** breakout for early `printf`/DDB, before any network driver works.
+
+### Later stages
+
+Not present in NetBSD today, all requiring new drivers: multi-touch (Zephyr2 over
+SPI1, including Apple's touch property/calibration blobs), audio (CS42L63 over
+I2S0/CDMA), internal NAND (H2FMI with VSVFL/YAFTL or PPN/SFTL), and GPU
+acceleration (PowerVR SGX543MP2 — `simplefb` is the realistic target).
+
+### Not in this release
+
+- No kernel patches or binaries, and nothing to flash.
+- No touch, network, audio or storage drivers.
+- No performance or stability claims — the port does not boot yet.
+
+### Next
+
+1. FDT glue plus AIC1 timer, enough to reach a console.
+2. Watchdog and PMU charger init for reliable tethered sessions.
+3. A 30-pin UART console to debug the above.
+4. Wi-Fi or USB host, whichever comes first, for a network root filesystem.
