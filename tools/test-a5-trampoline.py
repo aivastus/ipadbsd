@@ -56,6 +56,12 @@ def step():
     if insn == 0xF10C00C0:  # cpsid if
         pc += 4
         return
+    if insn in (0xF57FF04F, 0xF57FF06F):  # dsb, isb
+        pc += 4
+        return
+    if (insn & 0x0F100010) == 0x0E000010:  # mcr (cache maintenance, no state here)
+        pc += 4
+        return
     if not cond_ok(insn >> 28):
         pc += 4
         return
@@ -63,6 +69,15 @@ def step():
         reg[(insn >> 12) & 15] = reg[insn & 15]
     elif (insn & 0x0FFF0000) == 0x028F0000:  # add rd, pc, #imm
         reg[(insn >> 12) & 15] = pc + 8 + (insn & 0xFF)
+    elif (insn & 0x0FE00000) == 0x03C00000:  # bic rd, rn, #imm
+        rn, rd, imm = (insn >> 16) & 15, (insn >> 12) & 15, insn & 0xFF
+        reg[rd] = reg[rn] & ~imm
+    elif (insn & 0x0FE00000) == 0x02800000:  # add rd, rn, #imm
+        rn, rd, imm = (insn >> 16) & 15, (insn >> 12) & 15, insn & 0xFF
+        reg[rd] = ((pc + 8 if rn == 15 else reg[rn]) + imm) & 0xFFFFFFFF
+    elif (insn & 0x0FE00FF0) == 0x00800000:  # add rd, rn, rm
+        rn, rd, rm = (insn >> 16) & 15, (insn >> 12) & 15, insn & 15
+        reg[rd] = (reg[rn] + reg[rm]) & 0xFFFFFFFF
     elif (insn & 0x0FF00000) in (0x03000000, 0x03400000):  # movw / movt
         rd = (insn >> 12) & 15
         imm = (((insn >> 16) & 0xF) << 12) | (insn & 0xFFF)

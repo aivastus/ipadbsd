@@ -1,5 +1,34 @@
 # Release Notes
 
+## v26.11.28.2332 — Cache maintenance in the trampoline
+
+**Date:** 2026-11-28
+**Status:** assembled and exercised in the host interpreter; not run on the
+iPad.
+
+### Summary
+
+Both trampoline stages now clean and invalidate the D-cache lines they wrote
+(32-byte stride) and invalidate the I-cache before branching. Stage 1 does
+this for the copied stage 2 at `0x80400000`; stage 2 does it for the
+relocated kernel at `0x80000040`. Without it, a loader that hands over with
+caches enabled could execute stale instructions or leave dirty lines that
+write back over the relocated image.
+
+The maintenance is by virtual address, so it assumes the loader leaves the
+MMU off or identity-mapped. That assumption is recorded with the other open
+risks in the payload notes.
+
+### Verification
+
+The host interpreter test still passes on the rebuilt 2,363,328-byte payload:
+the relocated image matches byte for byte, the entry registers are correct,
+and the new instructions are decoded rather than skipped. The interpreter
+models the cache operations as no-ops, so this checks their encoding and
+placement, not their effect on a real cache.
+
+Details: [A5 boot payload](docs/netbsd-a5-boot-payload.md).
+
 ## v26.11.28.2330 — Relocating trampoline for the 0x80008000 loader
 
 **Date:** 2026-11-28

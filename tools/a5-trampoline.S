@@ -40,6 +40,21 @@ a5_trampoline_start:
 	cmp	r0, r1
 	blo	1b
 
+	@ make the copied stage 2 visible before running it
+	movw	r5, #(SCRATCH & 0xffff)
+	movt	r5, #(SCRATCH >> 16)
+	mov	r6, r3			@ end of the copied code
+	add	r6, r6, #31
+	bic	r6, r6, #31
+2:	mcr	p15, 0, r5, c7, c14, 1	@ clean+invalidate D-cache line (by VA)
+	add	r5, r5, #32
+	cmp	r5, r6
+	blo	2b
+	dsb
+	mcr	p15, 0, r0, c7, c5, 0	@ invalidate I-cache
+	dsb
+	isb
+
 	movw	r3, #(SCRATCH & 0xffff)
 	movt	r3, #(SCRATCH >> 16)
 	bx	r3
@@ -53,11 +68,27 @@ a5_stage2:
 	ldr	r1, [r3, #8]
 	ldr	r2, [r3, #12]
 	mov	r7, r1			@ entry; the parameter block is copied over below
+	mov	r11, r1			@ destination start
+	add	r12, r1, r2		@ destination end
 
-2:	ldmia	r0!, {r3-r6}
+3:	ldmia	r0!, {r3-r6}
 	stmia	r1!, {r3-r6}
 	subs	r2, r2, #16
-	bne	2b
+	bne	3b
+
+	@ make the relocated image visible before entering it
+	mov	r3, r11
+	bic	r3, r3, #31
+	add	r4, r12, #31
+	bic	r4, r4, #31
+4:	mcr	p15, 0, r3, c7, c14, 1	@ clean+invalidate D-cache line (by VA)
+	add	r3, r3, #32
+	cmp	r3, r4
+	blo	4b
+	dsb
+	mcr	p15, 0, r0, c7, c5, 0	@ invalidate I-cache
+	dsb
+	isb
 
 	@ enter the relocated kernel
 	mov	r0, r9

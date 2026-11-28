@@ -165,6 +165,12 @@ The two-stage split is required, not stylistic: the copy overwrites
 copy is ascending with the destination below the source, which is safe for
 overlapping ranges -- each write lands `0x8fc0` bytes below the word being read.
 
+Both stages then clean and invalidate the words they wrote in the D-cache
+(32-byte lines, by virtual address), execute `dsb`, invalidate the I-cache
+with `iciallu`, and `dsb`/`isb` before branching. This is what makes the
+relocated kernel and the relocated stage 2 executable when the loader hands
+over with caches enabled.
+
 Scratch at `0x80400000` is above the destination end (`0x80240000`) and above
 the staged kernel end (`0x8024a000`), inside DRAM and below the DTB address.
 
@@ -191,8 +197,12 @@ block after the copy, which by then contained kernel bytes.
 
 - Whether the loader really loads at `0x80008000` and branches there with `r2`
   set; the whole design assumes that contract.
-- Cache and MMU state at hand-off. The trampoline performs no cache
-  maintenance, so it assumes the loader leaves caches off (as a bare-metal
-  loader normally does) or that NetBSD's early start deals with them.
+- Cache and MMU state at hand-off. Both stages clean and invalidate the
+  D-cache lines they wrote (32-byte stride, the Cortex-A9 line size) and
+  invalidate the I-cache before branching, so a loader that hands over with
+  caches on still sees the copied stage 2 and the relocated kernel. The
+  maintenance is by virtual address, which assumes the loader leaves the MMU
+  off or identity-mapped so VA equals PA; a non-identity mapping in place at
+  hand-off would defeat it.
 - Whether `0x80400000` is free in the loader's memory map; it is unused by the
   payload and above everything the trampoline writes.
