@@ -1,5 +1,32 @@
 # Release Notes
 
+## v26.11.28.2330 — Relocating trampoline for the 0x80008000 loader
+
+**Date:** 2026-11-28
+**Status:** trampoline written, assembled and executed in a host interpreter;
+not run on the iPad.
+
+### Summary
+
+A two-stage ARMv7 trampoline lets the existing loader, which places the payload
+at `0x80008000`, start a NetBSD kernel that must run at `0x80000040`. Stage 1
+copies stage 2 to scratch RAM at `0x80400000` and jumps there; stage 2 copies
+the staged kernel down (destination below source, ascending copy), restores
+`r0 = 0`, `r1 = ~0`, `r2 = DTB` and branches to the entry.
+
+The composite payload is 2,363,328 bytes and loads at `0x80008000`; the kernel
+is staged at `0x80009000` and relocated to `0x80000040`.
+
+### Verification
+
+`tools/test-a5-trampoline.py` runs the real instruction bytes against the real
+kernel image in a minimal ARMv7 interpreter: the relocated image matches byte
+for byte and the entry registers are correct. It also caught the entry address
+being re-read from the parameter block after that block had been copied over.
+This is not hardware evidence; cache/MMU state at hand-off remains untested.
+
+Details: [A5 boot payload](docs/netbsd-a5-boot-payload.md).
+
 ## v26.11.28.2322 — A5 boot payload: flat kernel image and DTB
 
 **Date:** 2026-11-28

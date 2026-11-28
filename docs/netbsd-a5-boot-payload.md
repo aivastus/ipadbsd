@@ -78,7 +78,8 @@ The proven Linux boot chain for this hardware loads its kernel at
 `0x80000040`, 0x7fc0 bytes lower, and it does not relocate itself.
 
 So `netbsd-a5.bin` cannot simply replace the Linux kernel inside an existing
-Cascadia bundle. One of these is required, and **neither is implemented here**:
+Cascadia bundle. One of these is required. The second is implemented by
+`tools/a5-trampoline.S`; the first still is not:
 
 1. Point the loader at `0x80000040`, with entry `0x80000040` — a change to
    whatever staging loader/iBEC patch currently hardcodes `0x80008000`.
@@ -133,3 +134,65 @@ and the clock. A bootable userland needs a ramdisk added to the payload (and an
   declares `0x80000000 + 0x1f6fc000`, matching the A5.
 - No TODR, no SMP, no root filesystem, and the AIC/timer code has still never
   executed on hardware.
+
+## The trampoline layout
+
+`tools/a5-trampoline.S` implements option 2 above. It is assembled for ARMv7,
+run through `tools/elf-section.py .text.start`, and passed to the builder:
+
+```sh
+python3 tools/make-a5-payload.py \
+  --kernel netbsd-APPLE_A5 --dtb ipad2.dtb \
+  --trampoline a5-trampoline.bin --out netbsd-a5-trampoline.bin
+```
+
+Layout of the composite payload, loaded at `0x80008000`:
+
+| Offset | Address | Contents |
+| --- | --- | --- |
+| `0x000` | `0x80008000` | stage 1 (runs here) |
+| `0x0fe0` | `0x80008fe0` | parameters: magic `A5TR`, source, destination, length |
+| `0x1000` | `0x80009000` | kernel image (staged, not yet at its final address) |
+
+Stage 1 saves `r2` (the DTB), copies stage 2 to scratch RAM at `0x80400000`
+and branches there. Stage 2 reads the parameter block, keeps the entry address
+in a register (the block lies inside the copied range and is overwritten),
+copies the kernel from `0x80009000` down to `0x80000040`, restores `r0 = 0`,
+`r1 = 0xffffffff`, `r2 = DTB`, and branches to `0x80000040`.
+
+The two-stage split is required, not stylistic: the copy overwrites
+`0x80008000` partway through, so the code performing it cannot live there. The
+copy is ascending with the destination below the source, which is safe for
+overlapping ranges -- each write lands `0x8fc0` bytes below the word being read.
+
+Scratch at `0x80400000` is above the destination end (`0x80240000`) and above
+the staged kernel end (`0x8024a000`), inside DRAM and below the DTB address.
+
+### How it was checked
+
+`tools/test-a5-trampoline.py` is a small ARMv7 interpreter that executes the
+trampoline's actual instruction bytes with the real kernel image staged in
+memory. On the composite payload it reports:
+
+```text
+payload 2363328 bytes; params magic=0x52543541 src=0x80009000 dst=0x80000040 len=2359232
+relocated image matches: True
+entry regs: r0=0x0 r1=0xffffffff r2=0x81000000
+PASS
+```
+
+That is evidence for the relocation arithmetic, the overlap direction and the
+register hand-off. It is not hardware evidence, and the interpreter implements
+only the encodings this trampoline uses. It also caught a real bug during
+development: the first version re-read the entry address from the parameter
+block after the copy, which by then contained kernel bytes.
+
+### Still unverified for the trampoline
+
+- Whether the loader really loads at `0x80008000` and branches there with `r2`
+  set; the whole design assumes that contract.
+- Cache and MMU state at hand-off. The trampoline performs no cache
+  maintenance, so it assumes the loader leaves caches off (as a bare-metal
+  loader normally does) or that NetBSD's early start deals with them.
+- Whether `0x80400000` is free in the loader's memory map; it is unused by the
+  payload and above everything the trampoline writes.
