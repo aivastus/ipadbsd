@@ -1,0 +1,135 @@
+# NetBSD A5 boot payload
+
+A flat image of the `APPLE_A5` kernel plus the board DTB, with a manifest of the
+addresses and hashes a loader needs. This is the payload only: **it has not been
+loaded on the iPad**, and nothing here makes NetBSD boot yet.
+
+## Contents
+
+| File | Bytes | Load address | Notes |
+| --- | --- | --- | --- |
+| `netbsd-a5.bin` | 2,359,232 (`0x240000 - 0x40`) | `0x80000040` | entry at offset 0 |
+| `ipad2.dtb` | 1,288 | `0x81000000` | passed to the kernel in `r2` |
+| `netbsd-a5.bin.json` | — | — | addresses, segments, SHA-256 of both |
+
+Built from `netbsd-APPLE_A5` (SHA-256
+`c87010b3353d45651c0578d269e8686215d3d1e5101cc7eb15a7b35f7fafc434`) and the
+K93AP-derived DTB (SHA-256
+`4ab9a2a54c82c64f87b2b1399be92a03a48b37818244a3b1b6c608161409bc77`). The image
+hash is in the manifest; it changes whenever the kernel is rebuilt.
+
+`tools/make-a5-payload.py` regenerates it:
+
+```sh
+python3 tools/make-a5-payload.py \
+  --kernel netbsd-APPLE_A5 --dtb ipad2.dtb --out netbsd-a5.bin
+```
+
+The script parses the ELF itself (no `objcopy` needed), refuses a kernel whose
+segments are not linked at DRAM base, refuses an entry point outside a loaded
+segment, and refuses a DTB that overlaps the image.
+
+## Where the load address comes from
+
+It is not a guess. For `earmv7hf`, `std.generic` sets:
+
+```text
+makeoptions KERNEL_BASE_PHYS="0x00000040"
+makeoptions KERNEL_BASE_VIRT="0x80000040"
+```
+
+`KERNEL_BASE_PHYS` is an **offset from DRAM base**, not an absolute address.
+The built kernel confirms it:
+
+- ELF entry `0x80000040`
+- segment 1: `vaddr 0x80000040`, `paddr 0x40`, `filesz 0x16d4f4`
+- segment 2: `vaddr 0x80170000`, `paddr 0x170000`, `filesz 0x11a0c`, `memsz 0xd0000`
+- linked `KERNEL_BASE_phys` symbol = `0x40`
+
+So absolute physical load is `0x80000000 + 0x40 = 0x80000040`, and the entry is
+the first byte of the image. Loading at `0x80000000` (a natural but wrong
+reading of `p_paddr`) would put the entry 0x40 bytes into the image and branch
+into the middle of the first instructions.
+
+## How the DTB reaches the kernel
+
+`std.apple_a5` has `options FDT`, and `sys/dev/fdt/files.fdt` defines
+`FDT: FDTBASE`, so the generic ARM start code is built with the FDT path
+enabled. In `sys/arch/arm/arm/armv6_start.S`:
+
+```text
+str r4, [uboot_args, #0]   ... r0-r3 saved for diagnostics
+/* ARM boot protocol has FDT address in r2 which is now in r6 */
+str r6, [fdt_addr_r]
+```
+
+`initarm()` then checks the header (`panic("fdt_check_header failed")` if it is
+wrong), copies the blob into a static 512 KB `fdt_data` buffer with
+`fdt_open_into`, and calls `fdtbus_init()`. Boot arguments come from
+`/chosen/bootargs`; the `APPLE_A5` kernel does not need any for the console.
+
+Hence the hand-off contract in the manifest: `r0 = 0`, `r1 = 0xffffffff`,
+`r2 = DTB physical address`, branch to `0x80000040`.
+
+## The 0x80008000 problem
+
+The proven Linux boot chain for this hardware loads its kernel at
+`0x80008000` (the zImage convention) and jumps there. NetBSD's image must be at
+`0x80000040`, 0x7fc0 bytes lower, and it does not relocate itself.
+
+So `netbsd-a5.bin` cannot simply replace the Linux kernel inside an existing
+Cascadia bundle. One of these is required, and **neither is implemented here**:
+
+1. Point the loader at `0x80000040`, with entry `0x80000040` — a change to
+   whatever staging loader/iBEC patch currently hardcodes `0x80008000`.
+2. Put a small position-independent trampoline at the loader's entry that
+   relocates the image down to `0x80000040` and branches. Because the source
+   (`0x80008000`) is above the destination (`0x80000040`), an ascending copy is
+   safe against overlap; a descending one would corrupt the source.
+
+## Intended kloader/iBEC route, and what is unverified
+
+The Linux route this would ride on: jailbroken iOS, `kloader` starts a
+signature-patched `iBEC` whose OTA/`upgrade` path reads a kernel, an optional
+ramdisk and a device tree from iOS's System partition, then starts the kernel
+with the ARM boot registers. For NetBSD the same three slots would hold
+`netbsd-a5.bin`, no ramdisk, and `ipad2.dtb`, with the kernel destination and
+entry set to `0x80000040`.
+
+Every part of that after "the files are produced" is untested here: the staging
+loader's address handling, whether it relocates or copies, how it passes `r2`,
+and whether `iBEC` leaves the AIC and UART in the state NetBSD expects. None of
+it has been run on the iPad.
+
+## No root filesystem yet
+
+`APPLE_A5` sets `MEMORY_DISK_IS_ROOT` and `root on md0a`, but the build has no
+embedded `md` image and this payload carries no initrd. The kernel should
+therefore reach console, AIC and timer initialisation and then fail at root
+mount. That is still the useful stage: it would prove FDT parsing, the console
+and the clock. A bootable userland needs a ramdisk added to the payload (and an
+`initrd` address in `/chosen`, or an embedded image), which is a separate step.
+
+## Verification actually performed
+
+- The builder ran against the built kernel and DTB and reported load
+  `0x80000040`, entry `0x80000040`, offset `0x0`, image 2,359,232 bytes.
+- The ELF entry, both program headers and the `KERNEL_BASE_phys` symbol were read
+  from the binary, not assumed.
+- The DTB compiles with `dtc`, exit 0, and starts with the FDT magic.
+- The image contains both segments at the offsets the manifest records, and the
+  manifest's DTB address lies above the image and below the framebuffer
+  (`0x9f6fc000`).
+- Nothing was loaded, executed, or written to a device.
+
+## Open risks
+
+- Load address and entry are correct only if the loader honours them; see the
+  `0x80008000` section.
+- `0x81000000` for the DTB is a convention chosen here (above the 2.25 MB
+  image), not something NetBSD requires. The kernel copies the blob into its own
+  buffer early, so the address only has to be valid, readable RAM at entry.
+- The kernel's first bytes assume DRAM at `0x80000000`; the DTB's memory node
+  declares `0x80000000 + 0x1f6fc000`, matching the A5.
+- No TODR, no SMP, no root filesystem, and the AIC/timer code has still never
+  executed on hardware.

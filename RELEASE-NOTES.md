@@ -1,5 +1,31 @@
 # Release Notes
 
+## v26.11.28.2322 — A5 boot payload: flat kernel image and DTB
+
+**Date:** 2026-11-28
+**Status:** payload built and verified on the host; not loaded on the iPad.
+
+### Summary
+
+A flat, loadable image of the `APPLE_A5` kernel plus the K93AP DTB, with a
+manifest of load address, entry point, segments and hashes. The kernel must be
+loaded at `0x80000040` (DRAM base plus the `KERNEL_BASE_PHYS` offset of
+`0x40`) and entered at its first byte; the DTB goes in `r2`.
+
+The image is 2,359,232 bytes and the DTB 1,288 bytes; both hashes are in the
+manifest. `tools/make-a5-payload.py` regenerates them from the ELF and checks
+the link addresses, entry point and DTB/image overlap.
+
+### Not solved
+
+The existing Linux boot chain loads at `0x80008000` and NetBSD does not
+self-relocate, so the loader's destination and entry have to change, or a
+relocating trampoline has to be added. Neither is done. There is also no root
+filesystem in the payload: it should reach console, AIC and timer
+initialisation and then stop at root mount.
+
+Details, evidence and risks: [A5 boot payload](docs/netbsd-a5-boot-payload.md).
+
 ## v26.11.28.2312 — AIC1 and A5 timer: findings and kernel changes
 
 **Date:** 2026-11-28
