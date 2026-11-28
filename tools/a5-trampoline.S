@@ -1,0 +1,68 @@
+/*
+ * Relocating trampoline for the Apple A5 NetBSD payload.
+ *
+ * The existing loader places the payload at 0x80008000 and branches there.
+ * NetBSD's kernel must run at 0x80000040, so this code moves it down before
+ * entering it with the ARM boot registers (r0 = 0, r1 = ~0, r2 = DTB).
+ *
+ * Stage 1 runs at 0x80008000. It copies stage 2 to scratch RAM above the
+ * destination and jumps there, because the copy overwrites 0x80008000
+ * partway through and stage 1 must not be executing when that happens.
+ *
+ * Stage 2 runs from scratch, reads a parameter block placed by the payload
+ * builder at 0x80008fe0, copies the kernel image down (destination is below
+ * the source, so an ascending copy is overlap-safe) and branches to it.
+ *
+ * Position independent: only PC-relative branches and movw/movt immediates.
+ */
+
+	.syntax unified
+	.arm
+
+	.equ	SCRATCH,	0x80400000
+	.equ	PARAMS,		0x80008fe0
+
+	.section .text.start, "ax", %progbits
+	.global	a5_trampoline_start
+a5_trampoline_start:
+	cpsid	if
+	mov	r8, r2			@ keep the DTB pointer
+	mov	r9, r0
+	mov	r10, r1
+
+	@ copy stage 2 to scratch
+	adr	r0, a5_stage2
+	adr	r1, a5_stage2_end
+	movw	r3, #(SCRATCH & 0xffff)
+	movt	r3, #(SCRATCH >> 16)
+1:	ldr	r4, [r0], #4
+	str	r4, [r3], #4
+	cmp	r0, r1
+	blo	1b
+
+	movw	r3, #(SCRATCH & 0xffff)
+	movt	r3, #(SCRATCH >> 16)
+	bx	r3
+
+	.align	2
+a5_stage2:
+	@ r0 = source, r1 = destination, r2 = length in bytes
+	movw	r3, #(PARAMS & 0xffff)
+	movt	r3, #(PARAMS >> 16)
+	ldr	r0, [r3, #4]
+	ldr	r1, [r3, #8]
+	ldr	r2, [r3, #12]
+	mov	r7, r1			@ entry; the parameter block is copied over below
+
+2:	ldmia	r0!, {r3-r6}
+	stmia	r1!, {r3-r6}
+	subs	r2, r2, #16
+	bne	2b
+
+	@ enter the relocated kernel
+	mov	r0, r9
+	mov	r1, r10
+	mov	r2, r8
+	mov	r12, r7			@ entry, saved before the copy
+	bx	r12
+a5_stage2_end:

@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Build a flat Apple A5 boot image from a NetBSD evbarm kernel ELF.
+"""Build an Apple A5 boot payload from a NetBSD evbarm kernel ELF.
 
-NetBSD/evbarm is not a self-relocating Linux zImage: the kernel runs from its
-physical link address with the MMU off.  On this platform KERNEL_BASE_PHYS is
-an offset from DRAM base (0x40) and KERNEL_BASE_VIRT is absolute (0x80000040),
-so the image must be loaded at DRAM base + 0x40 and entered at its first byte.
+Two layouts are supported:
 
-This script emits that flat image and a JSON manifest with the addresses and
-hashes a loader needs.  Inputs are only the NetBSD kernel and the board DTB;
-no Apple code is involved.
+  * plain:  the flat kernel image, to be loaded at its physical link address
+    (0x80000040) and entered at offset 0.
+  * trampoline: a stub placed at 0x80008000 for the existing loader, with the
+    kernel staged at 0x80009000 and a parameter block at 0x80008fe0.  The
+    stub relocates the kernel to 0x80000040 and enters it.
+
+Inputs are the NetBSD kernel, the board DTB and (optionally) the assembled
+trampoline; no Apple code is involved.
 """
 
 import argparse
@@ -19,11 +21,14 @@ import struct
 import sys
 
 PT_LOAD = 1
-ELFCLASS32 = 1
-ELFDATA2LSB = 1
-
 A5_DRAM_BASE = 0x80000000
 A5_DTB_DEFAULT = 0x81000000
+TRAMP_LOAD = 0x80008000
+TRAMP_SCRATCH = 0x80400000
+TRAMP_PARAMS = 0x80008FE0
+KERNEL_OFFSET = 0x1000
+PARAM_OFFSET = 0xFE0
+PARAM_MAGIC = 0x52543541  # "A5TR"
 
 
 def die(message):
@@ -34,41 +39,25 @@ def sha256(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def parse_load_segments(data):
-    if data[:4] != b"\x7fELF":
-        die("kernel is not an ELF file")
-    if data[4] != ELFCLASS32 or data[5] != ELFDATA2LSB:
+def parse_kernel(data):
+    if data[:4] != b"\x7fELF" or data[4] != 1 or data[5] != 1:
         die("kernel is not a 32-bit little-endian ELF")
     if struct.unpack_from("<H", data, 18)[0] != 40:
         die("kernel is not for EM_ARM")
-
     entry = struct.unpack_from("<I", data, 24)[0]
     phoff = struct.unpack_from("<I", data, 28)[0]
     phentsize = struct.unpack_from("<H", data, 42)[0]
     phnum = struct.unpack_from("<H", data, 44)[0]
-
     segments = []
     for index in range(phnum):
-        offset = phoff + index * phentsize
         p_type, p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, _, _ = (
-            struct.unpack_from("<8I", data, offset)
+            struct.unpack_from("<8I", data, phoff + index * phentsize)
         )
         if p_type != PT_LOAD:
             continue
-        if p_filesz > p_memsz:
-            die(f"segment {index} has filesz > memsz")
-        if p_offset + p_filesz > len(data):
-            die(f"segment {index} runs past the end of the file")
-        segments.append(
-            {
-                "offset": p_offset,
-                "vaddr": p_vaddr,
-                "paddr": p_paddr,
-                "filesz": p_filesz,
-                "memsz": p_memsz,
-            }
-        )
-
+        if p_filesz > p_memsz or p_offset + p_filesz > len(data):
+            die(f"segment {index} is inconsistent")
+        segments.append((p_offset, p_vaddr, p_paddr, p_filesz, p_memsz))
     if not segments:
         die("kernel has no PT_LOAD segments")
     return entry, segments
@@ -76,83 +65,87 @@ def parse_load_segments(data):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--kernel", required=True, help="NetBSD kernel ELF")
-    parser.add_argument("--dtb", help="device tree blob to record in the manifest")
-    parser.add_argument(
-        "--dram-base",
-        type=lambda value: int(value, 0),
-        default=A5_DRAM_BASE,
-        help="DRAM base; p_paddr values are offsets from it (default 0x80000000)",
-    )
-    parser.add_argument(
-        "--dtb-addr",
-        type=lambda value: int(value, 0),
-        default=A5_DTB_DEFAULT,
-        help="physical address the loader places the DTB at (default 0x81000000)",
-    )
-    parser.add_argument("--out", required=True, help="flat image to write")
+    parser.add_argument("--kernel", required=True)
+    parser.add_argument("--dtb")
+    parser.add_argument("--trampoline", help="assembled stub for the 0x80008000 loader")
+    parser.add_argument("--dram-base", type=lambda v: int(v, 0), default=A5_DRAM_BASE)
+    parser.add_argument("--dtb-addr", type=lambda v: int(v, 0), default=A5_DTB_DEFAULT)
+    parser.add_argument("--out", required=True)
     args = parser.parse_args()
 
     kernel = pathlib.Path(args.kernel).read_bytes()
-    entry, segments = parse_load_segments(kernel)
+    entry, segments = parse_kernel(kernel)
 
-    # vaddr - paddr is the kernel's virtual-to-physical offset, which must be
-    # the DRAM base on this platform (the kernel runs identity-mapped at boot).
-    link_offsets = {s["vaddr"] - s["paddr"] for s in segments}
-    if link_offsets != {args.dram_base}:
-        die(
-            "segments are not linked at DRAM base %#x: vaddr-paddr offsets are %s"
-            % (args.dram_base, ", ".join("%#x" % o for o in sorted(link_offsets)))
-        )
+    offsets = {vaddr - paddr for _, vaddr, paddr, _, _ in segments}
+    if offsets != {args.dram_base}:
+        die("segments are not linked at DRAM base %#x" % args.dram_base)
 
-    first = min(s["paddr"] for s in segments)
+    first = min(paddr for _, _, paddr, _, _ in segments)
     load_address = args.dram_base + first
-    image_size = max(s["paddr"] + s["memsz"] for s in segments) - first
+    image_size = max(paddr + memsz for _, _, paddr, _, memsz in segments) - first
     image = bytearray(image_size)
-    for segment in segments:
-        start = segment["paddr"] - first
-        end = start + segment["filesz"]
-        image[start:end] = kernel[segment["offset"] : segment["offset"] + segment["filesz"]]
+    for off, _, paddr, filesz, _ in segments:
+        start = paddr - first
+        image[start : start + filesz] = kernel[off : off + filesz]
 
     entry_offset = entry - load_address
     if not 0 <= entry_offset < image_size:
-        die("entry point %#x is outside the image" % entry)
-    if not any(
-        s["paddr"] - first <= entry_offset < s["paddr"] - first + s["filesz"]
-        for s in segments
-    ):
-        die("entry point %#x is not inside a loaded segment" % entry)
+        die("entry %#x is outside the image" % entry)
+
+    if args.trampoline:
+        tramp = pathlib.Path(args.trampoline).read_bytes()
+        if len(tramp) > PARAM_OFFSET:
+            die("trampoline is larger than the %#x-byte header" % PARAM_OFFSET)
+        payload = bytearray(KERNEL_OFFSET + image_size)
+        payload[: len(tramp)] = tramp
+        struct.pack_into(
+            "<IIII", payload, PARAM_OFFSET, PARAM_MAGIC,
+            TRAMP_LOAD + KERNEL_OFFSET, load_address, image_size,
+        )
+        payload[KERNEL_OFFSET:] = image
+        payload_load = TRAMP_LOAD
+        layout = "trampoline"
+    else:
+        payload = image
+        payload_load = load_address
+        layout = "plain"
 
     dtb = None
     if args.dtb:
         dtb = pathlib.Path(args.dtb).read_bytes()
         if dtb[:4] != b"\xd0\r\xfe\xed":
             die("DTB does not start with the FDT magic")
-        if args.dtb_addr < load_address + image_size:
-            die("DTB address overlaps the kernel image")
+        if args.dtb_addr < payload_load + len(payload):
+            die("DTB address overlaps the payload")
 
     out = pathlib.Path(args.out)
-    out.write_bytes(image)
+    out.write_bytes(payload)
 
     manifest = {
+        "layout": layout,
         "kernel": {
             "source": pathlib.Path(args.kernel).name,
             "sha256": sha256(kernel),
-            "dram_base": args.dram_base,
             "load_address": load_address,
             "entry": entry,
             "entry_offset": entry_offset,
             "image_bytes": image_size,
             "image_sha256": sha256(bytes(image)),
-            "segments": [
-                {
-                    "load_address": args.dram_base + s["paddr"],
-                    "file_offset": s["paddr"] - first,
-                    "filesz": s["filesz"],
-                    "memsz": s["memsz"],
-                }
-                for s in segments
-            ],
+        },
+        "payload": {
+            "bytes": len(payload),
+            "load_address": payload_load,
+            "sha256": sha256(bytes(payload)),
+        },
+        "trampoline": None
+        if not args.trampoline
+        else {
+            "source": pathlib.Path(args.trampoline).name,
+            "bytes": len(tramp),
+            "load_address": TRAMP_LOAD,
+            "scratch": TRAMP_SCRATCH,
+            "params": TRAMP_PARAMS,
+            "kernel_staged_at": TRAMP_LOAD + KERNEL_OFFSET,
         },
         "dtb": None
         if dtb is None
@@ -163,23 +156,15 @@ def main():
             "sha256": sha256(dtb),
         },
         "handoff": {
-            "load": "copy image to load_address, then branch to load_address + entry_offset",
-            "registers": {
-                "r0": "0",
-                "r1": "0xffffffff",
-                "r2": "physical address of the DTB",
-            },
-            "note": "NetBSD/evbarm runs from its physical link address with the MMU off; "
-            "it is not a self-relocating Linux zImage. armv6_start.S saves r2 into "
-            "fdt_addr_r when FDTBASE is defined (options FDT).",
+            "load": "copy payload to load_address; branch to load_address (trampoline) "
+            "or load_address + entry_offset (plain)",
+            "registers": {"r0": "0", "r1": "0xffffffff", "r2": "physical address of the DTB"},
         },
     }
-    out.with_suffix(out.suffix + ".json").write_text(
-        json.dumps(manifest, indent=2) + "\n"
-    )
-
-    print(f"image    {out} ({image_size} bytes, sha256 {manifest['kernel']['image_sha256']})")
-    print(f"load     {load_address:#x}  entry {entry:#x}  (offset {entry_offset:#x})")
+    out.with_suffix(out.suffix + ".json").write_text(json.dumps(manifest, indent=2) + "\n")
+    print(f"payload  {out} ({len(payload)} bytes, sha256 {manifest['payload']['sha256']})")
+    print(f"load     {payload_load:#x}  layout {layout}")
+    print(f"kernel   {load_address:#x} entry {entry:#x} offset {entry_offset:#x} ({image_size} bytes)")
     if dtb is not None:
         print(f"dtb      {args.dtb_addr:#x} ({len(dtb)} bytes)")
 
