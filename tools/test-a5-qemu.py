@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Run the A5 trampoline payload in qemu-system-arm and check the hand-off.
 
-The payload is placed at 0x80008000, where the loader puts it, and a small
-harness (tools/a5-emu-harness.S) at 0x70000000 enables the MMU, the D-cache
-and the I-cache before entering the trampoline with the loader's registers.
-The run is then stopped on the first instruction of the relocated kernel so
-the entry registers and the whole relocated image can be checked.
+The trampoline payload is placed at 0x80008000, where the loader puts it, and
+a small harness (tools/a5-emu-harness.S) at 0x70000000 enables the MMU, the
+D-cache and the I-cache before entering the trampoline with the loader's
+registers.  The run is then stopped on the first instruction of the relocated
+kernel so the entry registers and the whole relocated image can be checked.
+
+With --plain the harness enters the payload at its final address (0x80000040)
+directly; the checks are the same minus the trampoline parameters.
 
 This is an execution check, not a cache-model check: QEMU does not model
 Cortex-A7/A9 caches, so the maintenance instructions are decoded and executed
@@ -105,11 +108,12 @@ def free_port():
         return probe.getsockname()[1]
 
 
-def build_harness(workdir):
+def build_harness(workdir, entry):
     obj = workdir / "a5-emu-harness.o"
     binary = workdir / "a5-emu-harness.bin"
     subprocess.run(
         ["clang", "--target=armv7-none-eabi", "-march=armv7-a", "-mfloat-abi=soft",
+         f"-DENTRY_ADDR={entry:#x}",
          "-c", str(HERE / "a5-emu-harness.S"), "-o", str(obj)],
         check=True,
     )
@@ -137,6 +141,8 @@ def connect(port, deadline, process=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--payload", required=True)
+    parser.add_argument("--plain", action="store_true",
+                        help="payload is entered at 0x80000040 with no trampoline")
     parser.add_argument("--dtb", help="DTB to place at 0x81000000")
     parser.add_argument("--qemu", default="qemu-system-arm")
     parser.add_argument("--cpu", default="cortex-a7",
@@ -147,11 +153,17 @@ def main():
 
     payload_path = pathlib.Path(args.payload).resolve()
     payload = payload_path.read_bytes()
-    magic, src, dst, length = struct.unpack_from("<IIII", payload, PARAMS - TRAMP_LOAD)
-    expected = payload[KERNEL_OFF : KERNEL_OFF + length]
+    if args.plain:
+        load = ENTRY
+        expected = payload
+        magic = src = dst = length = None
+    else:
+        load = TRAMP_LOAD
+        magic, src, dst, length = struct.unpack_from("<IIII", payload, PARAMS - TRAMP_LOAD)
+        expected = payload[KERNEL_OFF : KERNEL_OFF + length]
 
     workdir = pathlib.Path(tempfile.mkdtemp(prefix="a5-qemu-"))
-    harness = build_harness(workdir)
+    harness = build_harness(workdir, load)
     log_path = pathlib.Path(args.log) if args.log else workdir / "qemu.log"
     port = free_port()
 
@@ -160,7 +172,7 @@ def main():
         "-nographic", "-no-reboot",
         "-semihosting-config", "enable=on,target=native",
         "-gdb", f"tcp:127.0.0.1:{port}", "-S",
-        "-device", f"loader,file={payload_path},addr={TRAMP_LOAD:#x},force-raw=on",
+        "-device", f"loader,file={payload_path},addr={load:#x},force-raw=on",
         "-device", f"loader,file={harness},addr={HARNESS_LOAD:#x},force-raw=on",
     ]
     if args.dtb:
@@ -177,16 +189,22 @@ def main():
         sock.settimeout(args.timeout)
         rsp = Rsp(sock)
 
-        loaded = rsp.read(TRAMP_LOAD, 64)
+        loaded = rsp.read(load, 64)
         if loaded != payload[:64]:
-            raise AssertionError("payload was not loaded at 0x80008000 intact")
+            raise AssertionError(f"payload was not loaded at {load:#x} intact")
 
-        if magic != PARAM_MAGIC:
-            raise AssertionError(f"parameter magic is {magic:#x}, expected {PARAM_MAGIC:#x}")
-        if dst != ENTRY or src != TRAMP_LOAD + KERNEL_OFF:
-            raise AssertionError(f"unexpected parameters: src={src:#x} dst={dst:#x}")
-        if len(expected) != length:
-            raise AssertionError("staged kernel is truncated")
+        if args.plain:
+            print(f"plain payload {len(payload)} bytes at {load:#x}, entered directly")
+        else:
+            print(f"trampoline payload {len(payload)} bytes at {load:#x}, "
+                  f"kernel staged at {TRAMP_LOAD + KERNEL_OFF:#x}")
+            if magic != PARAM_MAGIC:
+                raise AssertionError(
+                    f"parameter magic is {magic:#x}, expected {PARAM_MAGIC:#x}")
+            if dst != ENTRY or src != TRAMP_LOAD + KERNEL_OFF:
+                raise AssertionError(f"unexpected parameters: src={src:#x} dst={dst:#x}")
+            if len(expected) != length:
+                raise AssertionError("staged kernel is truncated")
 
         rsp.cmd("Pf=00000070")  # PC = 0x70000000, the harness
         if rsp.cmd(f"Z1,{ENTRY:x},4") not in ("OK", ""):
@@ -211,13 +229,14 @@ def main():
             )
         print("entry registers: r0=0x0 r1=0xffffffff r2=0x81000000")
 
-        relocated = rsp.read(ENTRY, length, chunk=0x1000)
+        image = rsp.read(ENTRY, len(expected), chunk=0x1000)
         want = hashlib.sha256(expected).hexdigest()
-        got = hashlib.sha256(relocated).hexdigest()
-        print(f"relocated image {length} bytes: sha256 {got}")
+        got = hashlib.sha256(image).hexdigest()
+        print(f"image {len(expected)} bytes at {ENTRY:#x}: sha256 {got}")
         if got != want:
-            raise AssertionError("relocated image does not match the staged kernel")
-        print("relocated image matches the staged kernel")
+            raise AssertionError("image at the entry does not match the payload")
+        print("image matches the payload" if args.plain
+              else "image matches the staged kernel")
 
         rsp.cmd(f"z1,{ENTRY:x},4")
         reply = rsp.cmd("s")

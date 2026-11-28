@@ -209,11 +209,12 @@ CPU model is Cortex-A7; `virt` does not offer the A5's Cortex-A9, and the
 maintenance instructions are the same.
 
 ```text
+trampoline payload 2363328 bytes at 0x80008000, kernel staged at 0x80009000
 stopped at pc=0x80000040
 entry registers: r0=0x0 r1=0xffffffff r2=0x81000000
-relocated image 2359232 bytes: sha256 7abf822e...e869e51a
-relocated image matches the staged kernel
-one step from entry: pc=0x80000044
+image 2359232 bytes at 0x80000040: sha256 7abf822e...e869e51a
+image matches the staged kernel
+one step from entry: T05thread:01; pc=0x80000044
 PASS
 ```
 
@@ -223,6 +224,24 @@ enabled, and execution continues into the relocated kernel. It still does not
 exercise a cache: QEMU does not model Cortex-A7/A9 caches, so `DCCIMVAC` and
 `ICIALLU` execute but have no lines to act on. A stale-line or write-back bug
 would not show up here.
+
+The same driver runs the plain payload with `--plain`. It places
+`netbsd-a5.bin` at `0x80000040`, enters it directly instead of through the
+trampoline, and checks the same registers and all 2,359,232 bytes:
+
+```text
+plain payload 2359232 bytes at 0x80000040, entered directly
+stopped at pc=0x80000040
+entry registers: r0=0x0 r1=0xffffffff r2=0x81000000
+image 2359232 bytes at 0x80000040: sha256 7abf822e...e869e51a
+image matches the payload
+one step from entry: T05thread:01; pc=0x80000044
+PASS
+```
+
+The hash is the same as the trampoline run's staged kernel and the manifest's
+`image_sha256`, as it should be: the two runs differ only in who put the bytes
+at `0x80000040`.
 
 ### Still unverified for the trampoline
 

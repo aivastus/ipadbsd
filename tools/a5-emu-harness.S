@@ -17,6 +17,13 @@
 	.equ	TABLES,		0x70100000
 	.equ	SVC_STACK,	0x70200000
 
+	@ Address the harness enters after setting the hand-off registers.  The
+	@ driver overrides this for payloads that are already at their final
+	@ address; the default is the trampoline's load address.
+#ifndef ENTRY_ADDR
+#define ENTRY_ADDR 0x80008000
+#endif
+
 	.section .text.start, "ax", %progbits
 	.global	a5_emu_start
 a5_emu_start:
@@ -64,11 +71,11 @@ a5_emu_start:
 	mov	r0, #4				@ SYS_WRITE0
 	svc	#0x123456
 
-	@ Hand-off registers the loader promises the trampoline.
+	@ Hand-off registers the loader promises.
 	mov	r0, #0
 	mvn	r1, #0
 	ldr	r2, =0x81000000			@ DTB
-	ldr	r3, =0x80008000
+	ldr	r3, =ENTRY_ADDR
 	bx	r3
 
 9:	ldr	r1, =msg_off
@@ -80,6 +87,6 @@ a5_emu_start:
 	b	.
 
 	.align	2
-msg_on:	.asciz	"a5emu: MMU, D-cache and I-cache enabled; entering trampoline at 0x80008000\n"
+msg_on:	.asciz	"a5emu: MMU, D-cache and I-cache enabled; entering image\n"
 msg_off:
 	.asciz	"a5emu: FAIL: MMU/caches did not stay enabled\n"

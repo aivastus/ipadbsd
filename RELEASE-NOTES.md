@@ -1,5 +1,26 @@
 # Release Notes
 
+## v26.11.28.2350 — Plain payload in the emulator
+
+**Date:** 2026-11-29
+**Status:** executed in an emulator; still not run on the iPad.
+
+`tools/test-a5-qemu.py --plain` enters the kernel payload at its final address
+instead of going through the trampoline. The harness now takes its entry
+address from an assembly define, and this mode skips the parameter-block
+checks.
+
+Both layouts pass the same check under `qemu-system-arm`: entry registers
+`r0=0x0 r1=0xffffffff r2=0x81000000` at `0x80000040`, all 2,359,232 bytes
+matching (SHA-256 `7abf822e...e869e51a`), and one instruction executed from the
+entry. The plain image is the trampoline's staged kernel, so the two hashes are
+identical by construction.
+
+QEMU has no cache model in either run, so the cache-maintenance limit is
+unchanged.
+
+Details: [A5 boot payload](docs/netbsd-a5-boot-payload.md).
+
 ## v26.11.28.2348 — Trampoline run under qemu-system-arm
 
 **Date:** 2026-11-29
