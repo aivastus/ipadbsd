@@ -1,5 +1,23 @@
 # Release Notes
 
+## v26.11.28.2356 — Where the payload stops in the emulator
+
+**Date:** 2026-11-29
+**Status:** executed in an emulator; still not run on the iPad.
+
+`tools/test-a5-qemu.py --run SECONDS` now keeps the payload executing past the
+entry checks, samples the PC, and reports QEMU's first exception. On the plain
+payload the PC never moves: it sits at `0x80008a7c`, in `generic_bs_r_4+0x8`,
+called from `exynos_uart_cnputc`. The console driver polls
+`0xf0000000 + 0x18` for a bit in mask `0x200`; the read returns `0xffffffff`
+because `virt` has no A5 UART there, so the loop never ends.
+
+The kernel therefore runs its early start, the FDT path and platform/console
+setup, then blocks in its first console write. It reaches neither the AIC nor
+the timer, and it does not fault.
+
+Details and the disassembly: [A5 boot payload](docs/netbsd-a5-boot-payload.md).
+
 ## v26.11.28.2350 — Plain payload in the emulator
 
 **Date:** 2026-11-29

@@ -243,6 +243,60 @@ The hash is the same as the trampoline run's staged kernel and the manifest's
 `image_sha256`, as it should be: the two runs differ only in who put the bytes
 at `0x80000040`.
 
+### Where the kernel stops in the emulator
+
+`--run SECONDS` keeps the payload executing past the entry checks, samples the
+PC every 250 ms and enables QEMU's exception log:
+
+```sh
+python3 tools/test-a5-qemu.py --payload netbsd-a5.bin --plain \
+  --dtb ipad2.dtb --run 3
+```
+
+The samples do not move:
+
+```text
+   0.26s pc=0x80008a7c
+   1.02s pc=0x80008a7c
+   2.04s pc=0x80008a7c
+   3.06s pc=0x80008a7c
+first exception:
+  Taking exception 16 [Semihosting call] on CPU 0
+  ...handling as semihosting call 0x4
+```
+
+The only exception is the harness's own semihosting write; the kernel does not
+fault. Resolving `0x80008a7c` against the kernel's symbol table puts it in
+`generic_bs_r_4+0x8`, the `bx lr` of a four-byte bus-space read, and the saved
+`lr = 0x80001380` puts the caller inside `exynos_uart_cnputc`
+(`0x8000134c`-`0x800013b8`). That loop is:
+
+```text
+0x80001368  ldr r3, [r4, #0xc]
+0x8000136c  mov r2, #0x18
+0x80001370  ldr r1, [r4, #0x10]
+0x80001374  ldr r5, [r3, #0x34]
+0x80001378  ldr r0, [r3]
+0x8000137c  blx r5                      @ generic_bs_r_4(base, 0x18)
+0x80001380  ldr r3, [r4, #0x30]         @ exynos_uart_apple
+0x80001384  ldr r3, [r3, #8]            @ mask = 0x200
+0x80001388  tst r0, r3
+0x8000138c  bne 0x80001368
+```
+
+At the sample, `*(r4+0x10) = 0xf0000000`, the register window's base, and the
+read of `0xf0000018` returns `0xffffffff`. The 0x200 bit in the status word
+never clears, so the ready-wait loops forever.
+
+So the kernel gets as far as writing console output: it enters at
+`0x80000040`, runs the early start and FDT path, brings up the platform and the
+console, and blocks in `exynos_uart_cnputc`. It never reaches the AIC or the
+timer. `0xf0000000` is covered by the harness's identity map, but `virt` has no
+A5 UART there, so the read returns all ones instead of aborting.
+
+That is a limit of the emulator, not a verdict on the kernel: QEMU has no
+A5/Samsung UART model, so the first console write cannot complete.
+
 ### Still unverified for the trampoline
 
 - Whether the loader really loads at `0x80008000` and branches there with `r2`

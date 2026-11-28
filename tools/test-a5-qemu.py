@@ -79,12 +79,19 @@ class Rsp:
             return data.decode()
 
     def cmd(self, text):
-        payload = text.encode()
-        self.sock.sendall(b"$" + payload + b"#" + f"{sum(payload) & 0xFF:02x}".encode())
+        self.send_only(text)
         reply = self._packet()
         if reply.startswith("E") and len(reply) <= 3:
             raise RuntimeError(f"stub rejected {text!r}: {reply}")
         return reply
+
+    def send_only(self, text):
+        payload = text.encode()
+        self.sock.sendall(b"$" + payload + b"#" + f"{sum(payload) & 0xFF:02x}".encode())
+
+    def interrupt(self):
+        self.sock.sendall(b"\x03")
+        return self._packet()
 
     def regs(self):
         raw = bytes.fromhex(self.cmd("g"))
@@ -148,6 +155,8 @@ def main():
     parser.add_argument("--cpu", default="cortex-a7",
                         help="CPU model; virt offers a7/a15, not the A5's a9")
     parser.add_argument("--timeout", type=float, default=120.0)
+    parser.add_argument("--run", type=float, metavar="SECONDS",
+                        help="keep executing past the entry checks, sampling the PC")
     parser.add_argument("--log", help="keep the emulator log here")
     args = parser.parse_args()
 
@@ -178,6 +187,9 @@ def main():
     if args.dtb:
         command += ["-device",
                     f"loader,file={pathlib.Path(args.dtb).resolve()},addr={DTB_ADDR:#x},force-raw=on"]
+    emu_log = workdir / "qemu-trace.log"
+    if args.run:
+        command[1:1] = ["-d", "int,guest_errors", "-D", str(emu_log)]
 
     print("running:", " ".join(command))
     log = open(log_path, "wb")
@@ -242,6 +254,31 @@ def main():
         reply = rsp.cmd("s")
         after = rsp.regs()
         print(f"one step from entry: {reply} pc={after[15]:#x}")
+
+        if args.run:
+            started = time.monotonic()
+            rsp.send_only("c")
+            while True:
+                time.sleep(0.25)
+                rsp.interrupt()
+                pc = rsp.regs()[15]
+                elapsed = time.monotonic() - started
+                print(f"  {elapsed:5.2f}s pc={pc:#x}")
+                if elapsed >= args.run:
+                    break
+                rsp.send_only("c")
+            text = emu_log.read_text(errors="replace") if emu_log.exists() else ""
+            lines = text.splitlines()
+            first = next((i for i, line in enumerate(lines)
+                          if "Taking exception" in line), None)
+            if first is None:
+                print("no exception logged")
+                last = next((line for line in reversed(lines) if line.startswith("IN: ")), None)
+            else:
+                print("first exception:")
+                for line in lines[first : first + 4]:
+                    print("  " + line)
+            print(f"trace log: {emu_log} ({len(lines)} lines)")
     except Exception as exc:  # noqa: BLE001 - report the reason for the failure
         failure = exc
     finally:
