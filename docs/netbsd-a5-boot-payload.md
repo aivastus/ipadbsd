@@ -111,6 +111,36 @@ mount. That is still the useful stage: it would prove FDT parsing, the console
 and the clock. A bootable userland needs a ramdisk added to the payload (and an
 `initrd` address in `/chosen`, or an embedded image), which is a separate step.
 
+## UART and clock attach ordering
+
+The console UART is a child of the `soc@30000000` simple bus, which
+`simplebus` attaches recursively before it reaches the sibling `/refclk24mhz`
+node. At `exuart0` attach time neither the AIC nor the fixed-clock driver has
+attached, so `fdtbus_intr_str()` cannot decode the interrupt and
+`fdtbus_clock_get()` returns no clock. The first showed up as `failed to
+decode interrupt`; once that was deferred, the second appeared as `failed to
+enable uart clock`.
+
+`APPLE_A5` now configures the fixed clock (`fclock* at fdt?`), and
+`exynos_uart_attach()` stores the phandle and defers the clock lookup/enable,
+`sc_freq`, and both the interrupt decode and establishment to a
+`config_interrupts()` callback. Until then it leaves RX interrupts out of
+`UCON`; the callback enables them once a handler exists. A console boot now
+reports:
+
+```text
+exuart0 at simplebus1: console
+fclock0 at simplebus0: 24000000 Hz fixed clock (refclk24mhz)
+exuart0: interrupting on irq 21
+```
+
+`tools/test-a5-qemu.py --console` captures 2203 bytes to the root prompt
+(PASS) with kernel SHA-256
+`5f1d8c10f5b7e7734b55d7eec2a385f3b1d723b021ace4e51ddeb4411f014cc5` and
+payload SHA-256
+`476a496dc16ca8b587e8405255225210d6213afc7edfb0bb67ea4e83c97e749e`.
+Still emulator-only, and the DTB is K93AP (`iPad2,1`), not the K94AP target.
+
 ## Verification actually performed
 
 - The builder ran against the built kernel and DTB and reported load

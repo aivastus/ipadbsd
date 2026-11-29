@@ -1,5 +1,25 @@
 # Release Notes
 
+## v26.11.29.0053 — A5 UART attaches and takes interrupts
+
+**Date:** 2026-11-29
+**Status:** executed in an emulator; still not run on the iPad.
+
+`exuart0` attached before the AIC and the DTB's fixed clock, so its interrupt
+decode failed and the console tty never attached. The driver now stores its
+phandle and defers the clock lookup/enable and the interrupt decode/establish
+to `config_interrupts()`, keeping RX interrupts off until a handler exists.
+`APPLE_A5` also configures the fixed clock with `fclock* at fdt?`.
+
+The trampoline payload boots with `exuart0 at simplebus1: console`,
+`fclock0 at simplebus0: 24000000 Hz fixed clock (refclk24mhz)` and
+`exuart0: interrupting on irq 21`, captures 2203 bytes to the root prompt and
+passes under `qemu-system-arm` (kernel SHA-256
+`5f1d8c10f5b7e7734b55d7eec2a385f3b1d723b021ace4e51ddeb4411f014cc5`). The DTB
+is still K93AP; the iPad 2,2 has not been run.
+
+Details: [A5 boot payload](docs/netbsd-a5-boot-payload.md).
+
 ## v26.11.29.0030 — iBEC hand-off disassembled; loader probe added
 
 **Date:** 2026-11-29
