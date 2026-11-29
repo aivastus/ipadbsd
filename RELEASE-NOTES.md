@@ -1,5 +1,24 @@
 # Release Notes
 
+## v26.11.29.2211 — Arm a boot deadline instead of disarming the A5 watchdog
+
+**Date:** 2026-11-29
+**Status:** builds and the emulator gate PASSes; the deadline and the reset it
+triggers are hardware-only.
+
+`apple_a5_wdog_attach()` used to disable the counter, which cancelled any
+watchdog the loader had armed.  On a device with no serial cable and no
+keyboard that left a hang unrecoverable without holding Home+Power.  The driver
+now registers with `sysmon_wdog` and arms a 120-second deadline in
+`WDOG_MODE_UTICKLE`: sysmon records it as armed, nothing pets it, so a boot
+that has not reached a shell by then resets the SoC back to iOS.  A boot that
+has can disarm it with `wdogctl -d`.
+
+The register sequence (disable, clear, reload, interrupt off, enable with a 1:1
+divider) is the one `tools/a5-loader-probe.S` and Cascadia's loader already
+use.  QEMU does not model the counter, so the emulator run proves the attach
+line and the writes, not the reset.
+
 ## v26.11.29.2202 — Framebuffer console on the loader's panel
 
 **Date:** 2026-11-29

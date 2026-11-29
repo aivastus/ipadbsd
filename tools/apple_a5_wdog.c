@@ -7,6 +7,13 @@
  * usable interrupt on this SoC, so this driver only exposes the reset timer
  * through sysmon_wdog.  A timeout resets the SoC and returns to iOS; the
  * separate platform reset path arms the same timer for reboot(2).
+ *
+ * The counter is not disabled at attach.  A boot that hangs -- no console,
+ * no keyboard on this device -- would otherwise park the iPad until someone
+ * holds Home+Power, so the driver arms a bring-up deadline instead and tells
+ * sysmon the watchdog is armed in user-tickle mode.  Nothing pets it, so the
+ * deadline fires unless the system reaches a shell and disarms it with
+ * wdogctl(8).
  */
 
 #include <sys/cdefs.h>
@@ -30,6 +37,7 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #define	A5_WDOG_ENABLE		4
 #define	A5_WDOG_DEFAULT		30
 #define	A5_WDOG_MAX		120
+#define	A5_WDOG_BOOT		120
 
 static const struct device_compatible_entry compat_data[] = {
 	{ .compat = "apple,s5l8940x-wdt-timer" },
@@ -150,14 +158,22 @@ apple_a5_wdog_attach(device_t parent, device_t self, void *aux)
 	sc->sc_smw.smw_tickle = apple_a5_wdog_tickle;
 	sc->sc_smw.smw_period = A5_WDOG_DEFAULT;
 
-	apple_a5_wdog_disable(sc);
 	if (sysmon_wdog_register(&sc->sc_smw) != 0) {
 		aprint_error(": unable to register with sysmon\n");
 		return;
 	}
 
-	aprint_normal(": Apple A5 watchdog (%u s default)\n",
-	    A5_WDOG_DEFAULT);
+	/*
+	 * A bring-up deadline, not a heartbeat: user-tickle mode makes sysmon
+	 * record the watchdog as armed without petting it, so a hang before a
+	 * shell exists resets back to iOS and wdogctl(8) can still disarm it.
+	 */
+	if (sysmon_wdog_setmode(&sc->sc_smw, WDOG_MODE_UTICKLE,
+	    A5_WDOG_BOOT) != 0)
+		aprint_error(": unable to arm the boot deadline\n");
+
+	aprint_normal(": Apple A5 watchdog (%u s boot deadline)\n",
+	    A5_WDOG_BOOT);
 }
 
 CFATTACH_DECL_NEW(apple_a5_wdog, sizeof(struct apple_a5_wdog_softc),

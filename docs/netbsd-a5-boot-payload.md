@@ -309,11 +309,19 @@ kills the backlight, these writes land in memory that nothing scans out.
 ## Reset and watchdog
 
 The A5 DTB's `timer@f103020` node (`apple,s5l8940x-wdt-timer`) is claimed by
-`tools/apple_a5_wdog.c`. The driver disables the counter at attach and exposes
-it through NetBSD's `sysmon_wdog` API; a timeout resets the SoC and returns to
-iOS. `apple_a5_platform_reset()` arms the same counter for a one-second reset
+`tools/apple_a5_wdog.c`. The driver does **not** disable the counter at attach:
+on a device with no console cable and no keyboard, a hang would otherwise park
+the iPad until someone holds Home+Power. Instead it registers with NetBSD's
+`sysmon_wdog` API and arms a 120-second bring-up deadline in user-tickle mode,
+so sysmon records it as armed while nothing pets it. A boot that has not
+reached a shell by then resets the SoC and returns to iOS; a boot that has can
+disarm it with `wdogctl -d` (or re-arm a different period with `wdogctl -w`).
+The deadline covers hangs with interrupts off, which a kernel callout would
+not. `apple_a5_platform_reset()` arms the same counter for a one-second reset
 and waits, so the ramdisk's `reboot` command now has a hardware path instead of
-the previous "reset not implemented" stub.
+the previous "reset not implemented" stub. Both the deadline and the reset are
+hardware-only: QEMU does not model the A5 counter, so it proves the attach and
+the register writes only.
 
 QEMU does not model the A5 watchdog, so the emulator boot proves only that the
 driver attaches and registers with `sysmon_wdog`; the actual reset is
