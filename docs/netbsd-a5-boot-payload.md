@@ -258,6 +258,15 @@ captures it through the UART stub. On the iPad this is the UART left configured
 by iBoot; use the 30-pin UART breakout/DCSD/Kanzi cable. The current kernel
 reaches a shell over that console.
 
+While the iPad runs a payload that exposes one, the USB gadget also carries a
+CDC-ACM console: `/dev/cuaU0` on the FreeBSD tether host, and `/dev/cu.usbmodem*`
+on macOS. `tools/a5-console-log.py` copies that stream to stdout and appends it
+to `ipad-console-<UTC>.log`, reopens the device when a boot re-enumerates it,
+and marks each open, loss and stop with a `# capture:` line so a whole bring-up
+session fits in one file. It is not a NetBSD console: the NetBSD UDC driver
+implements CDC-ECM only, with no serial function, so a NetBSD boot still needs
+the UART cable.
+
 Two first-pass network paths are in the tree and build with the kernel; neither
 has run on the iPad, so the serial console remains the only verified
 interactive path.

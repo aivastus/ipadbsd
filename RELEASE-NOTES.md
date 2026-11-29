@@ -1,5 +1,24 @@
 # Release Notes
 
+## v26.11.29.2141 — Capture the iPad USB console to a timestamped log
+
+**Date:** 2026-11-29
+**Status:** tested against a local pty and against the tethered iPad.
+
+`tools/a5-console-log.py` copies the iPad's CDC-ACM console (`/dev/cuaU0` on
+the FreeBSD tether host, `/dev/cu.usbmodem*` on macOS) to stdout and appends
+it to `ipad-console-<UTC>.log`.  One run can cover a whole bring-up session:
+the device is reopened when a boot re-enumerates it, and each open, loss and
+stop is marked with a `# capture:` line in the log.  `--send ''` writes a
+bare CR to jog a prompt into the log, `--duration` bounds an unattended run,
+and Ctrl-C ends it cleanly.
+
+Tested two ways: a pty fed known bytes produced the exact stream plus the
+open and stop markers, and a four-second run on the tethered iPad wrote the
+Linux root prompt (`~ # `) with its cursor-position escape intact.  This is
+the Linux gadget console; the NetBSD UDC driver is CDC-ECM only, so a NetBSD
+boot still needs the 30-pin UART cable.
+
 ## v26.11.29.2137 — SDIO gate and charger observed on the iPad (Linux side)
 
 **Date:** 2026-11-29
