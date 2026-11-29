@@ -1,5 +1,44 @@
 # Release Notes
 
+## v26.11.29.2128 — SDIO clock gate, PMU charger arming, hand-off check
+
+**Date:** 2026-11-29
+**Status:** builds and the emulator boot still PASSes; the gate write and the
+charger write are hardware-only.
+
+Three open items from the network bring-up are now handled in the tree.
+
+- **SDIO clock gate.** The SDHCI block's PMGR gate is SDIO-WIFI at
+  `0x3f1010b8`: bits 3:0 are the requested mode, bits 7:4 the actual mode, and
+  `0xf` in both means running. `tools/apple_a5_clk.c` is a small `clk(9)`
+  backend for `apple,s5l8940x-pmgr-clk-gate` nodes; the K94AP DTS declares
+  `sdio_ps` at that register and gives `sdio@0` `clocks = <&sdio_ps>` with
+  `clock-names = "gate"`, so `apple_a5_sdhc` enables the clock before it maps
+  and probes the block. iBEC resets the clocks it does not use, so this
+  cannot be assumed on.
+- **PMU charger.** The platform glue now writes the D1946's USB input limit,
+  register `0x3d`, at bootstrap. iBEC leaves it at `0x02` (about 100 mA) while
+  a tethered iPad 2 draws 500-750 mA; if the register reads lower it is set to
+  `0x22` (500 mA, a USB host port's guaranteed current) and read back, and
+  both values are logged. The encoding is 12.5 mA a step from 75 mA,
+  `code = (8 * mA - 600) / 100`. The I2C write is three bytes,
+  START/register/value+STOP, followed by a 2 ms settle, because this polled
+  path has no completion interrupt.
+- **Loader hand-off.** The rebuilt 15,695,872-byte payload loads at
+  `0x80008000`, stages the 2,965,440-byte kernel at `0x80009000`, relocates it
+  to `0x80000040`, uses `0x80400000` for stage 2, puts the 10 MB initrd at
+  `0x80500000`-`0x80f00000` and the DTB at `0x81000000`. The ranges do not
+  overlap, and `tools/test-a5-trampoline.py` reports the relocated image
+  matching and `r0=0x0 r1=0xffffffff r2=0x81000000`. What the loader does
+  with those addresses is still unverified.
+
+The full gate (`tools/build-a5-ramdisk.sh --dts
+ tools/dts/apple-a5-ipad2-net.dts --test`) exits 0 and the log shows
+`applea5clk0 at simplebus1: PMGR clock gate sdio_ps (on, 0xffffffff)`,
+`sdhc0: no controller at 0x30000000; not attaching`, `root on md0a` and the
+`# ` prompt. QEMU has neither the PMGR, the SDHCI block nor the D1946, so it
+exercises the all-ones gate read and the failed charger read only.
+
 ## v26.11.29.2124 — A5 SDIO attach no longer wedges boot
 
 **Date:** 2026-11-29

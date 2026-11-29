@@ -185,6 +185,37 @@ the A5 I2C controller nor the D1946, so the emulator boot exercises the
 fallback path only. No entropy, TOD, filesystem-time or date-check warning
 appears in the QEMU boot.
 
+## Power: SDIO gate and PMU charger
+
+Two power details sit in the boot path because iBEC does not leave them the
+way a tethered NetBSD run needs them.
+
+- **SDIO-WIFI clock gate.** iBEC resets the peripheral clocks it does not use,
+  and an unclocked SDHCI block reads all ones. PMGR holds one register per
+  gate: bits 3:0 are the requested mode, bits 7:4 the actual mode, and `0xf`
+  in both means running. The SDIO gate is `0x3f1010b8` (id 56).
+  `tools/apple_a5_clk.c` is a `clk(9)` backend for
+  `apple,s5l8940x-pmgr-clk-gate` nodes; `tools/dts/apple-a5-ipad2-net.dts`
+  declares `sdio_ps` at that register and gives `sdio@0`
+  `clocks = <&sdio_ps>` and `clock-names = "gate"`. The sdhc attachment
+  enables it before it maps the block, so a closed gate now produces
+  `no controller at 0x30000000` rather than a wedge.
+- **D1946 USB input limit.** Register `0x3d` is the input current limit;
+  iBEC hands over with it at `0x02`, about 100 mA, while a tethered iPad 2
+  draws 500-750 mA. The encoding is 12.5 mA a step from 75 mA
+  (`code = (8 * mA - 600) / 100`), so 500 mA is `0x22` and 1000 mA is
+  `0x48`. The platform glue reads the register at bootstrap and, if it is
+  lower, writes `0x22` and reads it back, logging both values. 500 mA is what
+  a USB host port guarantees; a larger source needs the charger detection
+  iBEC runs on the PMU's ADC, which this does not attempt. The write is a
+  three-byte START/register/value+STOP transaction followed by a 2 ms settle,
+  because this polled path has no completion interrupt.
+
+QEMU models neither the PMGR, the SDHCI block nor the D1946. There the gate
+register reads all ones (so it looks already on) and the charger read times
+out, so nothing is written; only the read paths and the boot continue are
+exercised.
+
 ## Reset and watchdog
 
 The A5 DTB's `timer@f103020` node (`apple,s5l8940x-wdt-timer`) is claimed by
@@ -205,8 +236,8 @@ captures it through the UART stub. On the iPad this is the UART left configured
 by iBoot; use the 30-pin UART breakout/DCSD/Kanzi cable. The current kernel
 reaches a shell over that console.
 
-Two first-pass network paths are now in the tree. Neither has been built with
-the kernel or run on the iPad, so the serial console remains the only verified
+Two first-pass network paths are in the tree and build with the kernel; neither
+has run on the iPad, so the serial console remains the only verified
 interactive path.
 
 - **Wi-Fi:** `tools/apple_a5_sdhc.c` attaches the A5 SDHCI block at
@@ -217,8 +248,13 @@ interactive path.
   BCM4329 product entry to `if_bwfm_sdio.c` and ports the host-side `minioctl`
   workarounds: the scan-time ioctls are optional, and `wsec`, `auth` and
   `wpa_auth` retry as their legacy ioctls when the firmware rejects the iovar.
-  The Apple CIS/FUNCE quirks and the firmware itself remain unproven; this is
-  a compatibility shim, not a replacement for Apple's blob.
+    The Apple CIS/FUNCE quirks and the firmware itself remain unproven; this is a
+  compatibility shim, not a replacement for Apple's blob.
+  The host's PMGR gate (SDIO-WIFI, `0x3f1010b8`) is an
+  `apple,s5l8940x-pmgr-clk-gate` node enabled by `tools/apple_a5_clk.c`
+  before the host is handed to `sdhc(4)`. Attach is skipped, with a console
+  message, when the version register reads all ones or when no card answers
+  CMD5 within 200 ms.
 - **USB Ethernet:** `tools/apple_a5_udc.c` is a standalone DWC2 device-mode
   CDC-ECM function. It answers standard and CDC control requests, uses EP0
   control, EP1 interrupt IN, EP2 bulk OUT and EP3 bulk IN, and creates `ue0`
@@ -288,6 +324,17 @@ DTB is K93AP (`iPad2,1`), not the K94AP target.
 - `tools/build-a5-ramdisk.sh --test` completed with status 0 on the rebuilt
   10 MB image with kernel `#5`; the 2,145,656-byte `netbsd` is at
   `/usr/src/netbsd/sys/arch/evbarm/compile/APPLE_A5/netbsd` on `d13`.
+- With the clock gate and charger in the tree, `tools/build-a5-ramdisk.sh
+  --dts tools/dts/apple-a5-ipad2-net.dts --test` exits 0; the log shows
+  `applea5clk0 at simplebus1: PMGR clock gate sdio_ps (on, 0xffffffff)`,
+  `sdhc0: no controller at 0x30000000; not attaching`, then `root on md0a`
+  and the `# ` prompt (PASS).
+- The rebuilt 15,695,872-byte payload was checked for overlapping ranges:
+  it loads at `0x80008000`, stages the 2,965,440-byte kernel at `0x80009000`
+  (end `0x802dcfc0`), relocates it to `0x80000040`, uses `0x80400000` for
+  stage 2, puts the initrd at `0x80500000`-`0x80f00000` and the DTB at
+  `0x81000000`. `tools/test-a5-trampoline.py` reports `relocated image
+  matches: True` and `r0=0x0 r1=0xffffffff r2=0x81000000` (PASS).
 - Nothing was loaded, executed, or written to a device.
 
 ## Open risks
@@ -299,6 +346,11 @@ DTB is K93AP (`iPad2,1`), not the K94AP target.
   buffer early, so the address only has to be valid, readable RAM at entry.
 - The kernel's first bytes assume DRAM at `0x80000000`; the DTB's memory node
   declares `0x80000000 + 0x1f6fc000`, matching the A5.
+- The SDIO gate write and the charger write have never run on hardware. The
+  gate register and its 0xf/0xf encoding come from the A5 device tree, and
+  the charger register and encoding from the A5 PMU research, but only the
+  read paths are exercised in QEMU; a wrong charger transaction would be
+  caught by the read-back log line, not by a test.
 - The PMU path has never run on hardware. The D1946 register address comes
   from the A5 I2C driver, but the RTC byte order and epoch are not documented;
   the sanity check chooses between the plausible combinations using the

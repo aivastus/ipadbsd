@@ -38,11 +38,15 @@ Hardware blocks shared between `K93AP` (`iPad2,1`) and `K94AP` (`iPad2,2`) as
 documented by Project Cascadia's ADT extraction:
 
 - **Core SoC:** Apple Interrupt Controller v1 (`AIC1`) with 24 MHz timer, PMGR
-  clocks, watchdog counter (`0x3f103020`, 24 MHz), PL310 L2 + CIF, Synopsys DWC2
-  USB OTG, H2FMI NAND controller, H4 camera ISP.
+  clocks (one gate register per peripheral; the SDIO-WIFI gate is `0x3f1010b8`,
+  bits 3:0 requested mode, 7:4 actual mode, `0xf` both = running), watchdog
+  counter (`0x3f103020`, 24 MHz), PL310 L2 + CIF, Synopsys DWC2 USB OTG, H2FMI
+  NAND controller, H4 camera ISP.
 - **PMU:** Dialog `D1946` on I2C0 (`0x3c`) — handles WLED backlight, power
   rails, battery charging control, GPIO expander, and battery-backed RTC seconds
-  counter (`0x5d..0x60`).
+  counter (`0x5d..0x60`). The USB input current limit is register `0x3d`
+  (`code = (8 * mA - 600) / 100`, 12.5 mA a step; iBEC leaves it at `0x02`,
+  about 100 mA, and the platform glue raises it to `0x22`, 500 mA).
 - **Battery Fuel Gauge:** TI `bq27540` over HDQ.
 - **Wi-Fi:** Broadcom `BCM4329` on SDIO (`arm-io/sdio`, `0x30000000`, IRQ 39;
   Apple module CIS reports `P=K94`).

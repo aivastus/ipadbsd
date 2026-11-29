@@ -17,6 +17,7 @@
 #include <sys/bus.h>
 #include <sys/cpu.h>
 #include <sys/device.h>
+#include <sys/systm.h>
 #include <sys/termios.h>
 #include <sys/time.h>
 #include <sys/timevar.h>
@@ -53,6 +54,8 @@ extern struct bus_space arm_generic_bs_tag;
 #define	APPLE_A5_I2C_VA		(KERNEL_IO_VBASE + L1_S_SIZE)
 #define	APPLE_A5_PMU_ADDR	0x3c
 #define	APPLE_A5_PMU_RTC_REG	0x5d
+#define	APPLE_A5_PMU_CHG_REG	0x3d
+#define	APPLE_A5_PMU_CHG_500MA	0x22
 
 /*
  * A5 watchdog.  The 24 MHz counter at 0x3f103020 is the SoC's reset timer;
@@ -125,17 +128,15 @@ apple_a5_bswap32(uint32_t v)
 }
 
 /*
- * Read the D1946's four-byte seconds counter.  This follows iBoot's
- * combined write-address/read-data sequence: the controller keeps the bus
- * after the register address and the read continues on a repeated start.
+ * Set the controller up for a polled transaction.  iBoot leaves I2C0
+ * configured, but resetting it here keeps a transfer that timed out from
+ * leaving a byte behind in a FIFO.
  */
 static int
-apple_a5_pmu_read(uint32_t *value)
+apple_a5_i2c_begin(void)
 {
 	const bus_space_handle_t bsh = (bus_space_handle_t)APPLE_A5_I2C_VA;
 	uint32_t v;
-	uint8_t bytes[4];
-	int i, timeout;
 
 	if (!apple_a5_i2c_mapped)
 		return ENXIO;
@@ -152,16 +153,36 @@ apple_a5_pmu_read(uint32_t *value)
 	bus_space_write_4(&arm_generic_bs_tag, bsh, A5_I2C_FILTER,
 	    v | A5_I2C_FILTER_DFLT);
 
+	return 0;
+}
+
+/*
+ * Read up to four bytes from a D1946 register.  This follows iBoot's
+ * combined write-address/read-data sequence: the controller keeps the bus
+ * after the register address and the read continues on a repeated start.
+ */
+static int
+apple_a5_pmu_read_reg(uint8_t reg, uint8_t *bytes, int len)
+{
+	const bus_space_handle_t bsh = (bus_space_handle_t)APPLE_A5_I2C_VA;
+	uint32_t v;
+	int error, i, timeout;
+
+	KASSERT(len > 0 && len <= 4);
+
+	error = apple_a5_i2c_begin();
+	if (error != 0)
+		return error;
+
 	bus_space_write_4(&arm_generic_bs_tag, bsh, A5_I2C_MTXFIFO,
 	    A5_I2C_MTXFIFO_START | (APPLE_A5_PMU_ADDR << 1));
-	bus_space_write_4(&arm_generic_bs_tag, bsh, A5_I2C_MTXFIFO,
-	    APPLE_A5_PMU_RTC_REG);
+	bus_space_write_4(&arm_generic_bs_tag, bsh, A5_I2C_MTXFIFO, reg);
 	bus_space_write_4(&arm_generic_bs_tag, bsh, A5_I2C_MTXFIFO,
 	    A5_I2C_MTXFIFO_START | (APPLE_A5_PMU_ADDR << 1) | 1);
 	bus_space_write_4(&arm_generic_bs_tag, bsh, A5_I2C_MTXFIFO,
-	    A5_I2C_MTXFIFO_READ | A5_I2C_MTXFIFO_STOP | 4);
+	    A5_I2C_MTXFIFO_READ | A5_I2C_MTXFIFO_STOP | len);
 
-	for (i = 0; i < 4; i++) {
+	for (i = 0; i < len; i++) {
 		for (timeout = 1000; timeout > 0; timeout--) {
 			v = bus_space_read_4(&arm_generic_bs_tag, bsh,
 			    A5_I2C_MRXFIFO);
@@ -177,9 +198,91 @@ apple_a5_pmu_read(uint32_t *value)
 		bytes[i] = v & 0xff;
 	}
 
+	return 0;
+}
+
+/*
+ * Write one byte to a D1946 register: START with the write address, the
+ * register, then the value with STOP.  The only completion state on this
+ * polled path is the controller's error bit, and the three bytes take about
+ * 270 us at 100 kHz, so give them 2 ms before looking.
+ */
+static int
+apple_a5_pmu_write_reg(uint8_t reg, uint8_t value)
+{
+	const bus_space_handle_t bsh = (bus_space_handle_t)APPLE_A5_I2C_VA;
+	int error;
+
+	error = apple_a5_i2c_begin();
+	if (error != 0)
+		return error;
+
+	bus_space_write_4(&arm_generic_bs_tag, bsh, A5_I2C_MTXFIFO,
+	    A5_I2C_MTXFIFO_START | (APPLE_A5_PMU_ADDR << 1));
+	bus_space_write_4(&arm_generic_bs_tag, bsh, A5_I2C_MTXFIFO, reg);
+	bus_space_write_4(&arm_generic_bs_tag, bsh, A5_I2C_MTXFIFO,
+	    A5_I2C_MTXFIFO_STOP | value);
+
+	apple_a5_platform_delay(2000);
+
+	return (bus_space_read_4(&arm_generic_bs_tag, bsh,
+	    A5_I2C_SMSTA) & A5_I2C_SMSTA_ERROR) != 0 ? EIO : 0;
+}
+
+/* The D1946's four-byte battery-backed seconds counter. */
+static int
+apple_a5_pmu_read(uint32_t *value)
+{
+	uint8_t bytes[4];
+	int error;
+
+	error = apple_a5_pmu_read_reg(APPLE_A5_PMU_RTC_REG, bytes, 4);
+	if (error != 0)
+		return error;
+
 	*value = (uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8) |
 	    ((uint32_t)bytes[2] << 16) | ((uint32_t)bytes[3] << 24);
 	return 0;
+}
+
+/*
+ * Arm the charger.  iBEC hands over with the D1946's USB input limit at
+ * 0x02, about 100 mA, while a tethered iPad 2 draws 500-750 mA, so a long
+ * run drains even while plugged in.  The encoding is 12.5 mA per step from
+ * 75 mA: code = (8 * mA - 600) / 100, which makes 500 mA 0x22.  500 mA is
+ * what a USB host port guarantees; a larger source needs the charger
+ * detection iBEC runs on the PMU's ADC, which this does not attempt.
+ */
+static void
+apple_a5_pmu_arm_charger(void)
+{
+	uint8_t before, after;
+	int error;
+
+	error = apple_a5_pmu_read_reg(APPLE_A5_PMU_CHG_REG, &before, 1);
+	if (error != 0) {
+		aprint_verbose("apple_a5: PMU charger unreadable (%d)\n", error);
+		return;
+	}
+	if (before >= APPLE_A5_PMU_CHG_500MA) {
+		aprint_verbose("apple_a5: PMU USB input limit already %#x\n",
+		    before);
+		return;
+	}
+
+	error = apple_a5_pmu_write_reg(APPLE_A5_PMU_CHG_REG,
+	    APPLE_A5_PMU_CHG_500MA);
+	if (error != 0) {
+		aprint_error("apple_a5: PMU USB input limit write failed (%d)\n",
+		    error);
+		return;
+	}
+
+	if (apple_a5_pmu_read_reg(APPLE_A5_PMU_CHG_REG, &after, 1) != 0)
+		after = 0xff;
+	aprint_normal(
+	    "apple_a5: PMU USB input limit %#x -> %#x (500 mA)\n",
+	    before, after);
 }
 
 /*
@@ -289,6 +392,7 @@ static void
 apple_a5_bootstrap(void)
 {
 
+	apple_a5_pmu_arm_charger();
 	apple_a5_bootinfo();
 	arm_fdt_cpu_bootstrap();
 }

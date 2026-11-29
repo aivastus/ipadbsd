@@ -39,10 +39,12 @@
    - **Watchdog / reset (implemented):** `apple_a5_wdog.c` claims the
      `apple,s5l8940x-wdt-timer` node and exposes it through `sysmon_wdog`;
      `apple_a5_platform_reset()` arms the same counter for `reboot`.
-   - **Dialog D1946 PMU charger init (I2C0 `0x3c`):** *Critical for tethered
-     runs.* `iBEC` leaves the USB current limit at **100 mA** while the iPad
-     draws ~500–750 mA, so without arming the charger early in boot the battery
-     slowly drains to zero even while plugged into the tether host.
+   - **Dialog D1946 PMU charger init (I2C0 `0x3c`) — implemented:** *Critical
+     for tethered runs.* `iBEC` leaves the USB input limit (register `0x3d`) at
+     **100 mA** while the iPad draws ~500–750 mA. The platform glue now raises
+     it to 500 mA at bootstrap, the current a USB host port guarantees; larger
+     sources need the charger detection iBEC runs on the PMU's ADC. The write
+     and its read-back are hardware-unverified.
 
 ### Stage 2 — The Key Architectural Catch: I/O & Networking
 

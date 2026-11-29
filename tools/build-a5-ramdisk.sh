@@ -101,6 +101,7 @@ if [ "$SKIP_KERNEL" -eq 0 ]; then
 	scp -q "$ROOT/tools/apple_a5_wdog.c" \
 		"$D13:$D13_SRC/sys/arch/arm/apple/apple_a5_wdog.c"
 	scp -q "$ROOT/tools/apple_a5_sdhc.c" \
+		"$ROOT/tools/apple_a5_clk.c" \
 		"$ROOT/tools/apple_a5_udc.c" \
 		"$D13:$D13_SRC/sys/arch/arm/apple/"
 	scp -q "$ROOT/tools/patch-apple-a5-net.py" "$D13:/tmp/"
@@ -126,6 +127,16 @@ if [ "$SKIP_KERNEL" -eq 0 ]; then
 			    'attach sdhc at fdt with apple_a5_sdhc' \
 			    'file arch/arm/apple/apple_a5_sdhc.c apple_a5_sdhc' \
 			    >> files.apple_a5_boot
+		fi
+		if ! grep -q 'apple_a5_clk.c' files.apple_a5_boot; then
+			printf '%s\n' '' '# Apple A5 PMGR clock gate' \
+			    'device applea5clk: clk' \
+			    'attach applea5clk at fdt with apple_a5_clk' \
+			    'file arch/arm/apple/apple_a5_clk.c applea5clk' \
+			    >> files.apple_a5_boot
+		fi
+		if ! grep -q '^applea5clk\*' APPLE_A5; then
+			printf '%s\n' 'applea5clk* at fdt?' >> APPLE_A5
 		fi
 		if ! grep -q 'apple_a5_udc.c' files.apple_a5_boot; then
 			printf '%s\n' '' '# Apple A5 DWC2 device-mode CDC-ECM' \

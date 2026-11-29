@@ -73,12 +73,27 @@
 			status = "okay";
 		};
 
+		/*
+		 * SDIO-WIFI clock gate in PMGR.  iBEC resets the peripheral
+		 * clocks it does not use, so this cannot be assumed on, and the
+		 * SDHCI block reads all ones while the gate is closed.
+		 */
+		sdio_ps: sdio-ps@f1010b8 {
+			compatible = "apple,s5l8940x-pmgr-clk-gate";
+			reg = <0xf1010b8 0x4>;
+			#clock-cells = <0>;
+			clocks = <&refclk24mhz>;
+			clock-output-names = "sdio_ps";
+		};
+
 		sdio: sdio@0 {
 			compatible = "apple,s5l8940x-sdio";
 			reg = <0x0 0x1000>;
 			#address-cells = <1>;
 			#size-cells = <0>;
 			interrupts = <0 39 4>;
+			clocks = <&sdio_ps>;
+			clock-names = "gate";
 			bus-width = <4>;
 			max-frequency = <25000000>;
 			non-removable;
