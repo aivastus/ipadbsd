@@ -150,14 +150,20 @@ Cascadia checkout rather than copied into this tree (it is GPL-2.0):
 ```sh
 tools/build-a5-ramdisk.sh --dts tools/dts/apple-a5-ipad2-net.dts --bundle
 
-python3 <cascadia>/devices/a5/scripts/make-pcless.py --board k93 \
-  --ipsw iPad2,1_8.4.1_12H321_Restore.ipsw \
-  --bundle build/a5/netbsd-a5-bundle.bin \
-  --devicetree <cascadia>/build/k93/firmware-12H321/DeviceTree.k93ap.img3.dec \
+CASCADIA=~/Project-Cascadia tools/make-a5-pcless.py \
+  --ipsw ~/iPad2,1_8.4.1_12H321_Restore.ipsw \
   --out build/a5/pcless-netbsd
 ```
 
-That writes `kernelcache`, `ramdisk` (4 KiB of zeroes; iBEC refuses to go on
+That runs Cascadia's `make-pcless.py` and then re-parses the container it
+wrote: img3 header and tags, no surviving KBAG, the complzss sizes and its
+all-literal stream, the single Mach-O segment at `0x80000000` with entry at
+`0x80000000`, iBEC's load and heap limits, byte-for-byte equality with the
+bundle, and the bundle's own DTB at `0x81000000`.  A mismatch stops here
+rather than on the iPad; `--verify-only` re-checks a container that was
+already built, and `--cascadia`/`CASCADIA` can point at any checkout.
+
+It writes `kernelcache`, `ramdisk` (4 KiB of zeroes; iBEC refuses to go on
 without one) and `devicetree` (iBEC fills it in; neither kernel reads it).
 The current bundle is 16,779,789 bytes, so the segment ends at `0x81001000`,
 well below iBEC's `0x84000000` load buffer, and the all-literal LZSS makes a
@@ -209,10 +215,13 @@ cp -p /private/var/root/netbsd-backup/devicetree /devicetree
 sync; sleep 40; sync
 ```
 
-Unverified: the container has not been built or booted here.  The two
-assumptions are that iBEC's upgrade entry needs the same MMU and cache
-teardown as Cascadia's bundle entry (the loader now performs it itself) and
-that the three files fit the free space on the System partition.  The
+Unverified: no real `make-pcless.py` output was available here, so the
+container has not been built by Cascadia's script or booted; the verifier was
+exercised against a container built from the same layout, and rejects a
+corrupted one.  The two assumptions are that iBEC's upgrade entry needs the
+same MMU and cache teardown as Cascadia's bundle entry (the loader now
+performs it itself) and that the three files fit the free space on the System
+partition.  The
 USB/`kDFU` route, with the Mac pushing the bundle, stays the fallback and
 needs no System-partition staging.
 

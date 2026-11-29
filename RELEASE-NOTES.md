@@ -1,5 +1,25 @@
 # Release Notes
 
+## v26.11.29.2244 — Wrap and check the PC-less kernelcache
+
+**Date:** 2026-11-29
+**Status:** the verifier passes on a container built from the same layout and
+rejects a corrupted one; Cascadia's wrapper has not been run here.
+
+`tools/make-a5-pcless.py` drives `make-pcless.py` from a Cascadia checkout and
+then re-parses what it produced instead of trusting it: the img3 header and
+tags, the absence of a KBAG, the complzss sizes and all-literal stream, the
+single Mach-O `__TEXT` segment at 0x80000000 with its entry PC, iBEC's load
+and heap limits, byte-for-byte equality with the bundle, and the bundle's own
+DTB at 0x81000000.  It fails before the files reach the iPad, where a wrong
+container costs a kloader sleep and a watchdog reset to discover.
+
+`--verify-only` re-checks an existing output directory without a Cascadia
+checkout, `--cascadia`/`CASCADIA` locates the wrapper, and the IPSW and device
+tree default to a K93 firmware build's outputs.  The 16,779,789-byte bundle
+becomes an 18,882,288-byte kernelcache in the synthetic check, inside iBEC's
+0x3f00000 load limit and its 40 MiB heap room.
+
 ## v26.11.29.2242 — A PC-less route for the NetBSD bundle
 
 **Date:** 2026-11-29
