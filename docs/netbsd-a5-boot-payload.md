@@ -208,9 +208,13 @@ way a tethered NetBSD run needs them.
   `dev/sdmmc` calls it, so `apple_a5_sdhc_card_probe()` calls
   `apple_a5_pmu_wifi_power()` (exported by the platform glue) after bus power
   is applied, waits 100 ms for the chip's boot ROM, then clocks the bus at
-  400 kHz and sends CMD5.  Under `boot -v` the helper reports the register
-  before and after, e.g. `apple_a5: PMU 0x64 REG_ON 0x09 -> 0x0b`, and says
-  so when the bit was already set or the read or write failed.
+  400 kHz and sends CMD5.  Under `boot -v` (build with `--verbose`) the
+  helper reports the register before and after, e.g.
+  `apple_a5: PMU 0x64 REG_ON 0x09 -> 0x0b`, and says so when the bit was
+  already set or the read or write failed.  The charger's failure message
+  cannot appear: the FDT platform runs `ap_bootstrap()` before it parses
+  `/chosen/bootargs`, so `verbose` is still clear there; the SDIO attach is
+  later and its message does print.
 - **D1946 USB input limit.** Register `0x3d` is the input current limit;
   iBEC hands over with it at `0x02`, about 100 mA, while a tethered iPad 2
   draws 500-750 mA. The encoding is 12.5 mA a step from 75 mA
@@ -317,6 +321,15 @@ USB-complex nodes. Build it with:
 ```sh
 tools/build-a5-ramdisk.sh \
   --dts tools/dts/apple-a5-ipad2-net.dts --test
+```
+
+Add `--verbose` to put `bootargs = "-v"` in the DTB copy the kernel is
+handed, so a bring-up boot prints the verbose lines (timecounters, the
+`apple_a5: PMU 0x64 ...` REG_ON report) without editing the board DTS.
+
+```sh
+tools/build-a5-ramdisk.sh \
+  --dts tools/dts/apple-a5-ipad2-net.dts --verbose --test
 ```
 
 The script copies both drivers, runs the idempotent `patch-apple-a5-net.py`,

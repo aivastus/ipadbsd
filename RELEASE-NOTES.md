@@ -1,5 +1,24 @@
 # Release Notes
 
+## v26.11.29.2153 — Build-time boot -v for the payload DTB
+
+**Date:** 2026-11-29
+**Status:** verified in `qemu-system-arm`.
+
+`tools/build-a5-ramdisk.sh --verbose` passes `--bootargs=-v` to
+`tools/make-a5-payload.py`, which adds `bootargs = "-v"` to the `/chosen`
+node of the DTB copy it hands the kernel -- the same rewrite that adds the
+initrd range -- and records the value in the manifest.  The board DTS is not
+modified.
+
+Checked: the generated DTB decompiles to `bootargs = "-v";` with the flag
+and has no `bootargs` property without it; the gate passes with `--verbose`
+and the kernel prints its verbose-only timecounter lines.  One limitation is
+worth knowing: messages emitted from `ap_bootstrap()`, such as the platform
+glue's PMU charger line, still cannot appear, because the FDT platform calls
+`plat->ap_bootstrap()` before it parses `/chosen/bootargs`.  The REG_ON
+report from the SDIO attach happens later and does print.
+
 ## v26.11.29.2148 — Report the REG_ON register under boot -v
 
 **Date:** 2026-11-29

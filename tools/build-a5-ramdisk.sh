@@ -37,6 +37,7 @@ SIZE=${SIZE:-10m}
 JOBS=${JOBS:-12}
 SKIP_KERNEL=0
 RUN_TEST=0
+VERBOSE=0
 
 usage() {
 	cat <<EOF
@@ -47,6 +48,7 @@ usage: $0 [options]
   --out DIR        output directory (default $OUT)
   --size SIZE      FFS image size (default $SIZE)
   --skip-kernel    reuse OUT/netbsd-APPLE_A5 (or fetch the built kernel)
+  --verbose        add bootargs "-v" to the payload DTB
   --test           run the payload under qemu-system-arm afterwards
   -h, --help       this message
 EOF
@@ -59,6 +61,7 @@ while [ $# -gt 0 ]; do
 	--out) OUT=$2; shift 2 ;;
 	--size) SIZE=$2; shift 2 ;;
 	--skip-kernel) SKIP_KERNEL=1; shift ;;
+	--verbose) VERBOSE=1; shift ;;
 	--test) RUN_TEST=1; shift ;;
 	-h | --help) usage; exit 0 ;;
 	*) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
@@ -288,9 +291,14 @@ python3 "$ROOT/tools/elf-section.py" .text.start \
 	"$OUT/a5-trampoline.o" "$OUT/a5-trampoline.bin"
 
 echo "== payload =="
+PAYLOAD_BOOTARGS=
+if [ "$VERBOSE" -eq 1 ]; then
+	PAYLOAD_BOOTARGS=-v
+fi
 python3 "$ROOT/tools/make-a5-payload.py" \
 	--kernel "$OUT/netbsd-APPLE_A5" --dtb "$DTB" \
 	--trampoline "$OUT/a5-trampoline.bin" --initrd "$OUT/ramdisk-a5.img" \
+	--bootargs="$PAYLOAD_BOOTARGS" \
 	--dtb-out "$OUT/ipad2-initrd.dtb" \
 	--out "$OUT/netbsd-a5-trampoline-ramdisk.bin"
 

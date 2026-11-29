@@ -70,7 +70,11 @@ def parse_kernel(data):
     return entry, segments
 
 
-def patch_initrd_dtb(src, dst, start, end):
+def dts_string(text):
+    return text.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def patch_initrd_dtb(src, dst, start, end, bootargs=None):
     """Add the initrd range to /chosen, compiling through dtc.
 
     The flat image has no room for new properties, so decompile to DTS,
@@ -111,6 +115,8 @@ def patch_initrd_dtb(src, dst, start, end):
             f"\n{indent}netbsd,boottime = <0x{boottime >> 32:x} 0x{boottime & 0xffffffff:x}>;"
             f"\n{indent}rng-seed = [{seed_text}];"
         )
+        if bootargs:
+            props += f'\n{indent}bootargs = "{dts_string(bootargs)}";'
         dts.write_text(text[:close] + props + text[close:])
         subprocess.run(
             [dtc, "-q", "-I", "dts", "-O", "dtb", "-o", str(dst), str(dts)],
@@ -128,6 +134,8 @@ def main():
                         help="load address for --initrd (default 0x80500000)")
     parser.add_argument("--dtb-out",
                         help="write a copy of --dtb with /chosen initrd properties")
+    parser.add_argument("--bootargs",
+                        help="bootargs for the --dtb-out /chosen node")
     parser.add_argument("--trampoline", help="assembled stub for the 0x80008000 loader")
     parser.add_argument("--dram-base", type=lambda v: int(v, 0), default=A5_DRAM_BASE)
     parser.add_argument("--dtb-addr", type=lambda v: int(v, 0), default=A5_DTB_DEFAULT)
@@ -193,12 +201,15 @@ def main():
             die("DTB address overlaps the payload")
         if initrd_end is not None and initrd_end > args.dtb_addr:
             die("initrd overlaps the DTB")
+    if args.bootargs and not args.dtb_out:
+        die("--bootargs requires --dtb-out")
     if args.dtb_out:
         if dtb is None:
             die("--dtb-out requires --dtb")
         if initrd_end is None:
             die("--dtb-out requires --initrd")
-        patch_initrd_dtb(args.dtb, args.dtb_out, args.initrd_addr, initrd_end)
+        patch_initrd_dtb(args.dtb, args.dtb_out, args.initrd_addr, initrd_end,
+                         args.bootargs)
 
     out = pathlib.Path(args.out)
     out.write_bytes(payload)
@@ -246,6 +257,7 @@ def main():
             "bytes": len(dtb),
             "sha256": sha256(dtb),
         },
+        "bootargs": args.bootargs or None,
         "handoff": {
             "load": "copy payload to load_address; branch to load_address (trampoline) "
             "or load_address + entry_offset (plain)",
