@@ -114,9 +114,11 @@ the loader passes.
 - The loader reads an overlay header at `BUNDLE_BASE + 0x7f00`; it must not
   contain `OVL1`, and it does not collide with the trampoline's parameter
   block at `0x80008fe0`.
-- The loader draws to the K93 framebuffer at `0x9f6fc000` before the jump. A
-  wrong framebuffer address on another board would fault before any UART
-  output; build a loader with the drawing disabled for the first NetBSD boot.
+- The NetBSD loader paints only the lower 384 rows of the K93 framebuffer at
+  `0x9f6fc000` and leaves the top alone, because the console writes its first
+  lines there and the emulator's framebuffer check samples that area.  A wrong
+  framebuffer address on another board would send the fill into DRAM, making
+  the checkpoint invisible rather than fatal.
 - That region is 4 MiB (`0x9f6fc000`-`0x9fafbfff`), 1024x768 at 32 bpp with a
   4096-byte stride and `a8r8g8b8` pixels; Linux reserves it `nomap` and
   non-reusable. It lies just above the RAM the memory node declares

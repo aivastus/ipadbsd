@@ -32,8 +32,9 @@
 	 * 4096-byte stride, in a 4 MiB carveout just above the RAM the
 	 * memory node declares.  The pixels are a8r8g8b8, which NetBSD's
 	 * simplefb does not name; x8r8g8b8 is the same byte order in
-	 * memory with the alpha byte unused.  The bundle loader draws to
-	 * this region before it jumps, so a framebuffer console needs no
+	 * memory with the alpha byte unused.  The bundle loader paints a
+	 * checkpoint in the lower half of this region before it jumps, and
+	 * the console writes to the top, so a framebuffer console needs no
 	 * display-controller driver of its own.
 	 */
 	framebuffer@9f6fc000 {

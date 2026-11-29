@@ -46,6 +46,12 @@
 #ifndef LOADER_STACK_TOP
 #define LOADER_STACK_TOP 0x80007000
 #endif
+#ifndef LOADER_FB_BASE
+#define LOADER_FB_BASE 0x9f6fc000
+#endif
+#define	LOADER_FB_STRIDE	4096
+#define	LOADER_FB_WIDTH		1024
+#define	LOADER_FB_FILL_ROWS	384
 
 	.section .text.start, "ax", %progbits
 	.global	a5_boot_start
@@ -109,6 +115,21 @@ a5_boot_main:
 
 	adr	r0, m_banner			@ adr, not ldr =sym: no relocation
 	call	puts
+
+	@ Paint the bottom half of the panel.  Without a UART cable this is
+	@ the only evidence that the bundle ran if the kernel dies before its
+	@ framebuffer or USB console attaches: the screen turns dark teal and
+	@ stays that way until the watchdog resets.  The top half is left
+	@ untouched -- the emulator's framebuffer check samples it, and the
+	@ kernel console draws its first lines there.
+	ldr	r0, =LOADER_FB_BASE
+	ldr	r3, =(LOADER_FB_FILL_ROWS * LOADER_FB_STRIDE)
+	add	r0, r0, r3
+	ldr	r1, =(LOADER_FB_FILL_ROWS * LOADER_FB_WIDTH)
+	ldr	r2, =0x00008080		@ x8r8g8b8, dark teal
+6:	str	r2, [r0], #4
+	subs	r1, r1, #1
+	bne	6b
 
 	@ ARM boot registers for the trampoline: r0 = 0, r1 = ~0, r2 = DTB.
 	mov	r0, #0

@@ -254,14 +254,15 @@ The board identifies as `iPad2,1` / `apple,k93ap`, not the `K94AP` target.
   `Discharging` with `online` 0, so even that is not enough on this port.
 
 The NetBSD gate and charger writes have still not run: no 30-pin UART
-breakout is attached, no NetBSD boot chain is staged on the device, and the
-NetBSD UDC driver offers no serial console over USB.
+breakout is attached and no NetBSD boot chain is staged on the device.  The
+UDC now exposes a CDC-ACM console, but it is output-only until the ACM
+endpoint gets a tty of its own.
 
 ## Framebuffer console
 
-The bundle loader draws to a 4 MiB region at `0x9f6fc000` before it jumps, and
-iBEC leaves the panel and its backlight running, so a console needs no
-display-controller driver. `tools/dts/apple-a5-ipad2-net.dts` describes it:
+The loader fills the lower half of a 4 MiB region at `0x9f6fc000` with a dark
+teal checkpoint before it jumps, and iBEC leaves the panel and its backlight
+running, so a console needs no display-controller driver. `tools/dts/apple-a5-ipad2-net.dts` describes it:
 
 ```dts
 framebuffer@9f6fc000 {

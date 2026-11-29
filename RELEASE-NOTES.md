@@ -1,5 +1,24 @@
 # Release Notes
 
+## v26.11.29.2310 — A first boot without the 30-pin UART
+
+**Date:** 2026-11-29
+**Status:** the loader change is in the bundle gate and a bundle run PASSes;
+the panel checkpoint has not been seen on hardware.
+
+No UART breakout is available, and the probe has nothing to say without one,
+so the first boot now has two cable-free observations.  The loader fills the
+bottom 384 rows of the panel with dark teal before jumping: a changed screen
+proves the bundle ran even if the kernel dies before a console attaches.  The
+top of the panel is left alone so the framebuffer console still draws there
+and the emulator's framebuffer check still samples that area.  From
+`applea5udc0` onward the same output also goes over USB CDC-ACM.
+
+A correction to the USB console: it is output-only.  The console tee inherits
+`cn_dev` from the UART, `/dev/console` still opens the UART's tty, so typing
+into the ACM endpoint does not reach the shell.  The host-side section no
+longer claims otherwise.
+
 ## v26.11.29.2300 — A console input path, and wdogctl actually runs
 
 **Date:** 2026-11-29

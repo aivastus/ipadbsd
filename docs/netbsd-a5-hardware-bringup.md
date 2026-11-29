@@ -117,9 +117,10 @@ watch practical.
 
 The ACM function sends no notification packets (EP4 is configured but NAKed),
 and `SET_CONTROL_LINE_STATE` is accepted without doing anything, so DTR/RTS
-are not used for flow control.  Typing reaches the NetBSD console through the
-bulk-OUT endpoint, and the console read also falls back to the UART, so input
-works from either.
+are not used for flow control.  Output is one-way in this design: the console
+tee inherits `cn_dev` from the UART, `/dev/console` still opens the UART's tty,
+and bytes typed into the ACM endpoint are not consumed by the shell.  Treat
+the USB console as a monitor until the ACM endpoint gets a tty of its own.
 
 Inside NetBSD there is no separate ACM device node: the endpoints serve the
 console only, and `/dev/console` still resolves to the UART, which is why the
@@ -225,6 +226,27 @@ performs it itself) and that the three files fit the free space on the System
 partition.  The
 USB/`kDFU` route, with the Mac pushing the bundle, stays the fallback and
 needs no System-partition staging.
+
+## Without the 30-pin UART
+
+The probe reports its register dump on the UART, so without a breakout it has
+nothing to say.  Start with the NetBSD bundle instead and use observations
+that need no cable:
+
+- **The panel.**  The loader fills the bottom 384 rows of the display with
+dark teal (`0x00008080`, `x8r8g8b8`) before it jumps.  A changed screen means
+the bundle ran; an unchanged one means it was not loaded, or the loader died
+first, or its writes went to the wrong framebuffer.
+- **The framebuffer console.**  From `wsdisplay0` onward the kernel draws its
+messages at the top of the panel, above the teal area.
+- **USB CDC-ACM.**  From `applea5udc0` onward the same messages also reach the
+host: `/dev/cu.usbmodem*` on macOS, `/dev/ttyACM0` on Linux.  Everything
+before that attach, the loader banner included, is on the UART only.
+
+So teal and nothing else means the loader ran and the kernel never reached
+`genfb`; teal plus text means it is booting, and the last line is where it
+stopped.  The 120-second deadline still returns the iPad to iOS, and the ACM
+console cannot accept typing (see above), so the first run is observe-only.
 
 ## The deadline
 
