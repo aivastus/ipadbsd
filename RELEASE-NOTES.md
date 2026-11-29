@@ -1,5 +1,22 @@
 # Release Notes
 
+## v26.11.29.2358 — The loader writes where it is on the glass
+
+**Date:** 2026-11-29
+**Status:** bundle gate and a bundle run PASS; the text has not been seen on
+hardware.
+
+The teal fill proved only that the loader ran.  It now also prints five lines
+at the top left with a 5x7 font drawn at 6x6 pixels a dot: `A5BOOT NETBSD`,
+the entry `R0`/`R1`, `R2`/`R3`, `CPSR`/`SCTLR` and `JMP 80008000`.  A kernel
+that dies before its own console leaves those lines on screen, which is the
+only register-level view available without the 30-pin UART.
+
+Two notes from the first hardware attempt: the loader does run under iBEC's
+`upgrade` boot (the panel changed), and the 120-second watchdog deadline did
+not reset a hung kernel -- the screen stayed up and only Power+Home recovered
+the iPad.  That deadline is not a safety net on hardware yet.
+
 ## v26.11.29.2310 — A first boot without the 30-pin UART
 
 **Date:** 2026-11-29

@@ -245,6 +245,19 @@ that need no cable:
 dark teal (`0x00008080`, `x8r8g8b8`) before it jumps.  A changed screen means
 the bundle ran; an unchanged one means it was not loaded, or the loader died
 first, or its writes went to the wrong framebuffer.
+- **Text on the glass.**  At the top left it prints five lines in white:
+
+  ```text
+  A5BOOT NETBSD
+  R0=... R1=...
+  R2=... R3=...
+  CPSR=... SCTLR=...
+  JMP 80008000
+  ```
+
+  Those are what iBEC handed over, before the loader touched anything.  If the
+  kernel dies before its own console, the lines stay on screen and are the only
+  register-level view available without the UART.
 - **The framebuffer console.**  From `wsdisplay0` onward the kernel draws its
 messages at the top of the panel, above the teal area.
 - **USB CDC-ACM.**  From `applea5udc0` onward the same messages also reach the
