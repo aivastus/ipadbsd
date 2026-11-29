@@ -77,6 +77,55 @@ appears at all, the bundle was not loaded, or the UART is not where iBoot left
 it — the loader's banner write is bounded so that a wrong UART cannot stop the
 hand-off, but that also means silence is ambiguous.
 
+## Host-side console over USB
+
+The gadget declares two functions, CDC ECM and CDC ACM, and `apple_a5_udc`
+installs its console tee only when the host sends `SET_CONFIGURATION`.  So the
+USB host must be attached and enumerating before the ACM port shows anything;
+until then every kernel line stays on the 30-pin UART alone.  The tee then
+duplicates output to both, so keep the UART capture if you have one.
+
+On Linux the kernel driver binds both interfaces by itself:
+
+```sh
+dmesg | grep -E 'cdc_acm|cdc_ether|ttyACM'
+# cdc_acm 1-1:1.2: ttyACM0: USB ACM device
+cu -l /dev/ttyACM0 -s 115200
+```
+
+`picocom -b 115200 /dev/ttyACM0` works the same way.  Use 8N1 with no flow
+control; the baud rate is only bookkeeping, because the data path is USB bulk.
+The driver answers `GET_LINE_CODING` with 115200 8N1 and accepts
+`SET_LINE_CODING`, but neither value changes how bytes move.
+
+On macOS the same interface appears as a `usbmodem` device:
+
+```sh
+ls /dev/cu.usbmodem*
+screen /dev/cu.usbmodem14201 115200
+```
+
+Pick the entry that disappears when the iPad is unplugged.  `screen` leaves
+the port open across the 120-second reset, which is what makes an unattended
+watch practical.
+
+The ACM function sends no notification packets (EP4 is configured but NAKed),
+and `SET_CONTROL_LINE_STATE` is accepted without doing anything, so DTR/RTS
+are not used for flow control.  Typing reaches the NetBSD console through the
+bulk-OUT endpoint, and the console read also falls back to the UART, so input
+works from either.
+
+Inside NetBSD there is no separate ACM device node: the endpoints serve the
+console only, and `/dev/console` still resolves to the UART, which is why the
+framebuffer console keeps working alongside it.  Do not look for a `ttyACM0`
+in the iPad's `/dev`.
+
+If `/dev/ttyACM0` exists but no kernel output arrives, check that the running
+kernel is the one with `Apple A5 DWC2 (CDC-ECM + CDC-ACM console)` in its
+`dmesg`; an older kernel still enumerates only ECM.  If the port does not
+appear at all, the host saw the device before the ACM descriptors were in
+place, and a re-plug fixes the binding.
+
 ## The deadline
 
 The kernel arms a 120-second watchdog deadline at attach and nothing pets it,
