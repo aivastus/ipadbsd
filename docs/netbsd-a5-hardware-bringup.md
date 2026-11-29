@@ -161,9 +161,17 @@ That runs Cascadia's `make-pcless.py` and then re-parses the container it
 wrote: img3 header and tags, no surviving KBAG, the complzss sizes and its
 all-literal stream, the single Mach-O segment at `0x80000000` with entry at
 `0x80000000`, iBEC's load and heap limits, byte-for-byte equality with the
-bundle, and the bundle's own DTB at `0x81000000`.  A mismatch stops here
-rather than on the iPad; `--verify-only` re-checks a container that was
+bundle, and the bundle's own DTB at `0x81000000`.  A mismatch stops here rather
+than on the iPad; `--verify-only` re-checks a container that was
 already built, and `--cascadia`/`CASCADIA` can point at any checkout.
+
+No decrypted Apple device tree is needed.  `--devicetree` also accepts a raw
+ADT, and the container only needs *an* img3 `dtre` for iBEC to fill in, so
+`--devicetree build/a5/ipad2-net.dtb` works and skips the wrapper's default `<cascadia>/build/k93/.../DeviceTree.k93ap.img3.dec`,
+which only Cascadia's Docker build produces.  The IPSW supplies nothing but
+the containers' tags, so one download of `iPad2,1_8.4.1_12H321_Restore.ipsw`
+(1.39 GB, from `api.ipsw.me`) serves every bundle; a shallow Cascadia clone
+at `build/cascadia` (gitignored) is enough to run the script.
 
 It writes `kernelcache`, `ramdisk` (4 KiB of zeroes; iBEC refuses to go on
 without one) and `devicetree` (iBEC fills it in; neither kernel reads it).
