@@ -13,6 +13,9 @@ directly; the checks are the same minus the trampoline parameters.
 With --uart the DTB's console UART is pointed at a zeroed RAM page, so console
 writes complete instead of spinning on a status register.
 
+With --console the run sets a write watchpoint on the UART's transmit register
+and prints the characters as the kernel writes them.
+
 This is an execution check, not a cache-model check: QEMU does not model
 Cortex-A7/A9 caches, so the maintenance instructions are decoded and executed
 (an invalid encoding would fault before the kernel entry is reached) but
@@ -38,6 +41,7 @@ ENTRY = 0x80000040
 DTB_ADDR = 0x81000000
 PARAM_MAGIC = 0x52543541
 UART_STUB = 0x7F000000  # zeroed RAM page that stands in for the console UART
+UART_TX = 0xF0000020  # kernel bus_space handle + SSCOM_UTXH
 
 
 class Rsp:
@@ -95,6 +99,18 @@ class Rsp:
 
     def interrupt(self):
         self.sock.sendall(b"\x03")
+        return self._packet()
+
+    def wait(self, timeout):
+        """Return the next packet, or None if nothing arrives in time."""
+        self.sock.settimeout(timeout)
+        try:
+            first = self._take(1)
+        except socket.timeout:
+            return None
+        finally:
+            self.sock.settimeout(None)
+        self.buf = first + self.buf
         return self._packet()
 
     def regs(self):
@@ -215,8 +231,13 @@ def main():
                         help="keep executing past the entry checks, sampling the PC")
     parser.add_argument("--uart", action="store_true",
                         help="patch the DTB's console UART onto a zeroed RAM page")
+    parser.add_argument("--console", action="store_true",
+                        help="capture console writes with a UART watchpoint (implies --uart)")
     parser.add_argument("--log", help="keep the emulator log here")
     args = parser.parse_args()
+
+    if args.console:
+        args.uart = True
 
     payload_path = pathlib.Path(args.payload).resolve()
     payload = payload_path.read_bytes()
@@ -321,7 +342,7 @@ def main():
         after = rsp.regs()
         print(f"one step from entry: {reply} pc={after[15]:#x}")
 
-        if args.run:
+        if args.run and not args.console:
             started = time.monotonic()
             rsp.send_only("c")
             while True:
@@ -345,6 +366,36 @@ def main():
                 for line in lines[first : first + 4]:
                     print("  " + line)
             print(f"trace log: {emu_log} ({len(lines)} lines)")
+
+        if args.console:
+            duration = args.run if args.run else 60.0
+            rsp.cmd(f"Z2,{UART_TX:x},4")
+            text = bytearray()
+            started = time.monotonic()
+            rsp.send_only("c")
+            while time.monotonic() - started < duration:
+                reply = rsp.wait(0.25)
+                if reply is None:
+                    rsp.sock.sendall(b"\x03")
+                    reply = rsp._packet()
+                if "watch" in reply:
+                    # The watchpoint traps before the store executes.  Step over
+                    # it with the watchpoint off, then read what landed.
+                    rsp.cmd(f"z2,{UART_TX:x},4")
+                    rsp.cmd("s")
+                    word = struct.unpack("<I", rsp.read(UART_TX, 4))[0]
+                    text.append(word & 0xFF)
+                    rsp.cmd(f"Z2,{UART_TX:x},4")
+                    if len(text) >= 8192 or b"root device (default md0a):" in text:
+                        break
+                    rsp.send_only("c")
+                else:
+                    pc = rsp.regs()[15]
+                    print(f"  {time.monotonic() - started:5.2f}s pc={pc:#x}")
+                    rsp.send_only("c")
+            print(f"console: {len(text)} bytes")
+            sys.stdout.write(text.decode("latin-1").replace("\r", ""))
+            print()
     except Exception as exc:  # noqa: BLE001 - report the reason for the failure
         failure = exc
     finally:

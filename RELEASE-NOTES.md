@@ -1,5 +1,22 @@
 # Release Notes
 
+## v26.11.29.0007 — Console captured live through a UART watchpoint
+
+**Date:** 2026-11-29
+**Status:** executed in an emulator; still not run on the iPad.
+
+`--console` sets a write watchpoint on the stand-in UART's transmit register
+and prints bytes as the kernel writes them. Because QEMU traps a watchpoint
+before the store, the driver disables it, single-steps the store, reads the
+byte and re-arms. The run captures 2232 bytes, from the
+`NetBSD/evbarm (fdt) booting ...` banner through the CPU, AIC and 24 MHz timer
+messages to `root device (default md0a):`, and stops there.
+
+The capture covers the same boot sequence as the `msgbuf` dump in the previous
+entry, but the two are not identical byte streams (2457 bytes in `msgbuf`).
+
+Details: [A5 boot payload](docs/netbsd-a5-boot-payload.md).
+
 ## v26.11.29.0004 — Stand-in UART: the kernel boots to the root prompt
 
 **Date:** 2026-11-29

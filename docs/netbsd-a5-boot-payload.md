@@ -351,6 +351,29 @@ Read the log with care:
 - The model string says iPad2,1/K93AP because that is the DTB being used; the
   target is iPad2,2/K94AP.
 
+### Capturing the console live
+
+`--console` (which implies `--uart`) puts a write watchpoint on the transmit
+register at `0xf0000020` and prints each byte as the kernel writes it:
+
+```sh
+python3 tools/test-a5-qemu.py --payload netbsd-a5.bin --plain \
+  --dtb ipad2.dtb --console
+```
+
+QEMU traps a watchpoint before the store executes, so the driver removes the
+watchpoint, single-steps the store, reads the word that landed, re-arms it and
+continues. It stops once `root device (default md0a):` has been written. The
+2232 bytes captured that way cover the same boot sequence as the `msgbuf` dump
+above -- from the `NetBSD/evbarm (fdt) booting ...` line through the console,
+CPU, AIC and timer messages to the root prompt -- though the two are not
+identical byte streams (2457 in `msgbuf`), so they cover slightly different
+windows of the log.
+
+The watchpoint address is the kernel's fixed I/O window plus `SSCOM_UTXH`
+(`0x20`). If the kernel's devmap base changed, the watchpoint would not fire
+and no characters would be captured.
+
 ### Still unverified for the trampoline
 
 - Whether the loader really loads at `0x80008000` and branches there with `r2`
