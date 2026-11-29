@@ -1,5 +1,58 @@
 # Release Notes
 
+## v26.11.29.1204 — A5 network paths: SDIO/BCM4329 and DWC2 CDC-ECM
+
+**Date:** 2026-11-29
+**Status:** first-pass drivers, build wiring and DTS added; not yet compiled on
+the `d13` builder or run on the iPad.
+
+The two network paths now have source in the tree. Neither is claimed to work
+on hardware yet.
+
+- `tools/apple_a5_sdhc.c` attaches the SDHCI block at `0x30000000` through the
+existing `sdhc(4)` and `bwfm(4)` stack. The A5 reports SDHCI 3.00 but behaves
+as 2.00, so the build applies an `SDHC_FLAG_FORCE_V2`; a vendor hook issues two
+stable 4-byte CMD53 reads after a DAT reset to realign the dual-bank data
+buffer. `patch-apple-a5-net.py` also adds the BCM4329 product entry to
+`if_bwfm_sdio.c` and ports the `minioctl` host workarounds: scan-time ioctls
+may fail, and `wsec`, `auth` and `wpa_auth` fall back to their legacy ioctls.
+- `tools/apple_a5_udc.c` is a standalone DWC2 device-mode CDC-ECM function. It
+answers standard and CDC control requests, uses EP0 control, EP1 interrupt IN,
+EP2 bulk OUT and EP3 bulk IN, and exposes `ue0` with the locally administered  locally administered Ethernet address. NetBSD has no production USB gadget
+  stack, so this is a self-contained function rather than an attachment to
+  `dwctwo(4)`.
+- `tools/dts/apple-a5-ipad2-net.dts` adds the SDIO, BCM4329, DWC2, OTG PHY and
+USB-complex nodes. `tools/build-a5-ramdisk.sh --dts` compiles it and uses the
+result as the payload DTB; the same script copies the drivers and applies the
+idempotent upstream patch.
+
+Remaining blockers are explicit: Apple's BCM4329 firmware is still needed and
+uses the `minioctl`/`wl_bss_info` v108 format; the compatibility changes cover
+the known host-side ioctls but have not been exercised against the blob. The
+CIS quirks still need validation against the Apple CIS, and the DWC2 PHY is
+left in the state iBoot configured for the USB boot. The kernel has not been
+built with these files yet.
+
+## v26.11.29.1102 — A5 watchdog reset and sysmon watchdog
+
+**Date:** 2026-11-29
+**Status:** kernel builds and the watchdog attaches in QEMU; reset is not
+verified on hardware.
+
+The A5 DTB's `timer@f103020` node is now claimed by `apple_a5_wdog.c`. The
+driver disables the 24 MHz counter at attach and registers it with
+`sysmon_wdog`; a timeout resets the SoC back toward iOS. The platform reset
+path arms the same counter for a one-second reset, so the ramdisk's `reboot`
+command no longer stops at "reset not implemented".
+
+QEMU boots kernel `#5` to the shell with `applea5wdog0 at simplebus1: Apple A5
+watchdog (30 s default)`. QEMU does not model the A5 reset timer, so the actual
+reset and a sysmon timeout remain hardware-only tests.
+
+The serial console (`exuart0`) remains the only interactive path. No network
+driver is present: Wi-Fi needs an Apple SDIO/BCM4329 port, and USB Ethernet
+needs a DWC2 gadget stack.
+
 ## v26.11.29.1031 — Prefer the A5 PMU RTC with a synthetic fallback
 
 **Date:** 2026-11-29

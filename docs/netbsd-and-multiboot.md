@@ -36,8 +36,9 @@
    - **AIC1 interrupt controller + 24 MHz timer driver:** NetBSD's existing
      `sys/arch/arm/apple/apple_intc.c` targets M1/t8103; A5's AIC1 has its own
      32-bit register layout and integrated timer.
-   - **Watchdog / clocksource driver:** S5L8940X watchdog at `0x3f103020`
-     (24 MHz counter + clean `reboot` back to iOS).
+   - **Watchdog / reset (implemented):** `apple_a5_wdog.c` claims the
+     `apple,s5l8940x-wdt-timer` node and exposes it through `sysmon_wdog`;
+     `apple_a5_platform_reset()` arms the same counter for `reboot`.
    - **Dialog D1946 PMU charger init (I2C0 `0x3c`):** *Critical for tethered
      runs.* `iBEC` leaves the USB current limit at **100 mA** while the iPad
      draws ~500–750 mA, so without arming the charger early in boot the battery
@@ -52,11 +53,17 @@ root via **USB gadget (peripheral) mode** (`dwc2` + `CDC-ACM` / `CDC-ECM`).
 production-ready USB peripheral/gadget stack (`cdcef` / `usbp` never became
 mainline production infrastructure).
 
-To interact with NetBSD on the iPad, there are three options:
+To interact with NetBSD on the iPad, there are three options. The two network
+paths now have first-pass implementations in this tree, but neither has been
+built or run on hardware; the serial console is the only verified interactive
+path.
 
 1. **Port A5 Wi-Fi (`sdhci-apple-s5l` + `bwfm` quirks) — Best cable-free path:**
-   - NetBSD already ships `sdhc(4)` and `bwfm(4)` (Broadcom FullMAC SDIO), *but*
-     Apple's A5 SDIO host + BCM4329 firmware require four specific quirks
+   - `tools/apple_a5_sdhc.c` now attaches the A5 host to NetBSD's `sdhc(4)` and
+     enables `bwfm(4)` matching for the BCM4329. It implements the v2.00 force
+     and DAT-reset realignment quirks; the firmware and CIS quirks still need
+     hardware validation.
+   - Apple's A5 SDIO host + BCM4329 firmware require four specific quirks
      discovered in Project Cascadia:
      1. Host reports SDHCI v3.00 but behaves as v2.00 (writing Host Control 2
         kills the card clock).
@@ -66,7 +73,9 @@ To interact with NetBSD on the iPad, there are three options:
         cycling and drifts 1 word out of sync after read errors (needs dummy
         CMD53 realignment after DAT reset).
      4. Apple's BCM4329 firmware (`4.221.122`) is a `minioctl` build missing
-        several standard ioctls and using `wl_bss_info` v108.
+        several standard ioctls and using `wl_bss_info` v108. The NetBSD patch
+        now treats the scan-time ioctls as optional and retries `wsec`, `auth`
+        and `wpa_auth` as legacy ioctls; the firmware blob is still required.
 2. **USB Host Mode via 30-pin Camera Connection Kit:**
    - Implement `phy-apple-s5l-usb` + enable `dwctwo` host mode for a physical
      USB keyboard and/or USB Ethernet adapter (note: even Cascadia has not

@@ -185,6 +185,62 @@ the A5 I2C controller nor the D1946, so the emulator boot exercises the
 fallback path only. No entropy, TOD, filesystem-time or date-check warning
 appears in the QEMU boot.
 
+## Reset and watchdog
+
+The A5 DTB's `timer@f103020` node (`apple,s5l8940x-wdt-timer`) is claimed by
+`tools/apple_a5_wdog.c`. The driver disables the counter at attach and exposes
+it through NetBSD's `sysmon_wdog` API; a timeout resets the SoC and returns to
+iOS. `apple_a5_platform_reset()` arms the same counter for a one-second reset
+and waits, so the ramdisk's `reboot` command now has a hardware path instead of
+the previous "reset not implemented" stub.
+
+QEMU does not model the A5 watchdog, so the emulator boot proves only that the
+driver attaches and registers with `sysmon_wdog`; the actual reset is
+hardware-only and has not been run on the iPad.
+
+## Serial console and network
+
+`exuart0` is the console (`exuart0 at simplebus1: console`), and the QEMU test
+captures it through the UART stub. On the iPad this is the UART left configured
+by iBoot; use the 30-pin UART breakout/DCSD/Kanzi cable. The current kernel
+reaches a shell over that console.
+
+Two first-pass network paths are now in the tree. Neither has been built with
+the kernel or run on the iPad, so the serial console remains the only verified
+interactive path.
+
+- **Wi-Fi:** `tools/apple_a5_sdhc.c` attaches the A5 SDHCI block at
+  `0x30000000` through `sdhc(4)` and `bwfm(4)`. It forces the 2.00 register
+  model (`SDHC_FLAG_FORCE_V2`) because writing Host Control 2 stops the card
+  clock, and a vendor hook issues two 4-byte CMD53 reads after a DAT reset to
+  realign the dual-bank data buffer. `tools/patch-apple-a5-net.py` adds the
+  BCM4329 product entry to `if_bwfm_sdio.c` and ports the host-side `minioctl`
+  workarounds: the scan-time ioctls are optional, and `wsec`, `auth` and
+  `wpa_auth` retry as their legacy ioctls when the firmware rejects the iovar.
+  The Apple CIS/FUNCE quirks and the firmware itself remain unproven; this is
+  a compatibility shim, not a replacement for Apple's blob.
+- **USB Ethernet:** `tools/apple_a5_udc.c` is a standalone DWC2 device-mode
+  CDC-ECM function. It answers standard and CDC control requests, uses EP0
+  control, EP1 interrupt IN, EP2 bulk OUT and EP3 bulk IN, and creates `ue0`
+  with a locally administered Ethernet address. It deliberately does not use
+  NetBSD's
+  host-only `dwctwo(4)`. The OTG PHY is left as iBoot configured it for the USB
+  boot; the K93/K94 ADT tuning values are recorded in the new DTS but are not
+  programmed.
+
+`tools/dts/apple-a5-ipad2-net.dts` carries the SDIO, BCM4329, DWC2, OTG PHY and
+USB-complex nodes. Build it with:
+
+```sh
+tools/build-a5-ramdisk.sh \
+  --dts tools/dts/apple-a5-ipad2-net.dts --test
+```
+
+The script copies both drivers, runs the idempotent `patch-apple-a5-net.py`,
+adds the `sdhc`/`sdmmc`/`bwfm`/`applea5udc` attachments to `APPLE_A5`, and
+compiles the DTS before making the payload. SSH and telnet are not available on
+the iPad yet.
+
 ## UART and clock attach ordering
 
 The console UART is a child of the `soc@30000000` simple bus, which
@@ -208,13 +264,13 @@ fclock0 at simplebus0: 24000000 Hz fixed clock (refclk24mhz)
 exuart0: interrupting on irq 21
 ```
 
-`tools/test-a5-qemu.py --console` captures 2073 bytes to the root prompt
+`tools/test-a5-qemu.py --console` captures 2077 bytes to the root prompt
 (PASS) with kernel SHA-256
-`67e07576eafa476efc265ded98c1f541a0e1ca9406fb8edac90d3131147385a9` and
+`28490e45d470860d1319f5e3055b0313f6336bbd4090b9e69ccc0ee6ef26c409` and
 trampoline payload SHA-256
-`578144a09463a2eb43d50f42bfcea1a135f3056c17381ac67f5365fbb9a7a248`.
-Still emulator-only, the PMU read itself is not exercised, and the DTB is K93AP
-(`iPad2,1`), not the K94AP target.
+`5b43bee1fc7e2950126898a7c67e79724151995448c5acccc30d1e17887cc7b2`.
+Still emulator-only, the PMU read and watchdog reset are not exercised, and the
+DTB is K93AP (`iPad2,1`), not the K94AP target.
 
 ## Verification actually performed
 
@@ -230,7 +286,7 @@ Still emulator-only, the PMU read itself is not exercised, and the DTB is K93AP
   `root file system type: ffs`, runs the init, prints the banner and reaches
   the `# ` shell prompt; `tools/test-a5-qemu.py --console` reports PASS.
 - `tools/build-a5-ramdisk.sh --test` completed with status 0 on the rebuilt
-  10 MB image with kernel `#4`; the 2,143,304-byte `netbsd` is at
+  10 MB image with kernel `#5`; the 2,145,656-byte `netbsd` is at
   `/usr/src/netbsd/sys/arch/evbarm/compile/APPLE_A5/netbsd` on `d13`.
 - Nothing was loaded, executed, or written to a device.
 
@@ -247,6 +303,13 @@ Still emulator-only, the PMU read itself is not exercised, and the DTB is K93AP
   from the A5 I2C driver, but the RTC byte order and epoch are not documented;
   the sanity check chooses between the plausible combinations using the
   payload time. QEMU cannot exercise the read, so only the fallback is tested.
+- The watchdog driver attaches in QEMU, but QEMU does not model the A5 reset
+  timer. `reboot(2)` and a sysmon watchdog timeout remain unverified on the
+  iPad.
+- The network drivers are source-complete first passes, not verified drivers.
+  The SDIO path still has to get past the Apple CIS and the `minioctl` BCM4329
+  firmware, and the DWC2 CDC-ECM path has not run its control or bulk
+  endpoints. The serial console is the only interactive path.
 - The synthetic fallback is not a real clock: it starts at the payload's
   build-time timestamp and advances from `getnanouptime()`, so it is wrong
   after a resume and only as good as that timestamp.

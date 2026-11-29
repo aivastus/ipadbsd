@@ -54,6 +54,20 @@ extern struct bus_space arm_generic_bs_tag;
 #define	APPLE_A5_PMU_ADDR	0x3c
 #define	APPLE_A5_PMU_RTC_REG	0x5d
 
+/*
+ * A5 watchdog.  The 24 MHz counter at 0x3f103020 is the SoC's reset timer;
+ * it has no usable interrupt, so it is used for reset and as a sysmon
+ * watchdog.  The physical page is mapped in a third devmap slot.
+ */
+#define	APPLE_A5_WDT_PA		0x3f100000
+#define	APPLE_A5_WDT_VA		(KERNEL_IO_VBASE + 2 * L1_S_SIZE)
+#define	APPLE_A5_WDT_HZ		24000000
+#define	APPLE_A5_WDT_CTL	0x0c
+#define	APPLE_A5_WDT_LOAD	0x04
+#define	APPLE_A5_WDT_CLR		0x00
+#define	APPLE_A5_WDT_INT	0x08
+#define	APPLE_A5_WDT_ENABLE	4
+
 #define	A5_I2C_MTXFIFO		0x00
 #define	A5_I2C_MRXFIFO		0x04
 #define	A5_I2C_RESET		0x10
@@ -78,6 +92,7 @@ extern struct bus_space arm_generic_bs_tag;
 #define	APPLE_EPOCH_OFFSET	978307200LL
 
 static bool apple_a5_i2c_mapped;
+static bool apple_a5_wdt_mapped;
 
 /*
  * The A5 has no architectural timer: the A9 MPCore global timer is not
@@ -287,6 +302,7 @@ apple_a5_platform_devmap(void)
 	static struct pmap_devmap devmap[] = {
 		DEVMAP_ENTRY(KERNEL_IO_VBASE, 0, PAGE_SIZE),
 		DEVMAP_ENTRY(APPLE_A5_I2C_VA, APPLE_A5_I2C_PA, PAGE_SIZE),
+		DEVMAP_ENTRY(APPLE_A5_WDT_VA, APPLE_A5_WDT_PA, PAGE_SIZE),
 		DEVMAP_ENTRY_END
 	};
 	bus_addr_t uart_base;
@@ -299,6 +315,7 @@ apple_a5_platform_devmap(void)
 
 	devmap[0].pd_pa = DEVMAP_ALIGN(uart_base);
 	apple_a5_i2c_mapped = true;
+	apple_a5_wdt_mapped = true;
 
 	return devmap;
 }
@@ -311,14 +328,32 @@ apple_a5_platform_uart_freq(void)
 }
 
 /*
- * No reset yet: the A5 reboots by arming the watchdog at 0x3f103020,
- * which needs the register layout confirmed on hardware first.
+ * Arm the A5 watchdog for a one-second reset and wait.  The register sequence
+ * follows the A5 loader/probe: disable, clear, reload, then enable.
  */
 static void
 apple_a5_platform_reset(void)
 {
+	const bus_space_handle_t bsh = (bus_space_handle_t)APPLE_A5_WDT_VA;
 
-	aprint_normal("apple_a5: reset not implemented\n");
+	if (!apple_a5_wdt_mapped) {
+		aprint_error("apple_a5: watchdog not mapped; reset unavailable\n");
+		for (;;)
+			__asm volatile("wfi");
+	}
+
+	bus_space_write_4(&arm_generic_bs_tag, bsh, APPLE_A5_WDT_CTL, 0);
+	__asm volatile("dsb" ::: "memory");
+	bus_space_write_4(&arm_generic_bs_tag, bsh, APPLE_A5_WDT_CLR, 0);
+	bus_space_write_4(&arm_generic_bs_tag, bsh, APPLE_A5_WDT_LOAD,
+	    APPLE_A5_WDT_HZ);
+	bus_space_write_4(&arm_generic_bs_tag, bsh, APPLE_A5_WDT_INT, 0);
+	bus_space_write_4(&arm_generic_bs_tag, bsh, APPLE_A5_WDT_CTL,
+	    APPLE_A5_WDT_ENABLE);
+	__asm volatile("dsb" ::: "memory");
+
+	for (;;)
+		__asm volatile("wfi");
 }
 
 static const struct arm_platform apple_a5_platform = {

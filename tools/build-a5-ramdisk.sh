@@ -32,6 +32,7 @@ D13_OBJ=${D13_OBJ:-/usr/obj}
 D13_DESTDIR=${D13_DESTDIR:-/usr/obj/destdir.evbarm}
 TOOLDIR=${TOOLDIR:-}
 DTB=${DTB:-}
+DTS=${DTS:-}
 SIZE=${SIZE:-10m}
 JOBS=${JOBS:-12}
 SKIP_KERNEL=0
@@ -42,6 +43,7 @@ usage() {
 usage: $0 [options]
 
   --dtb PATH       board DTB (K93AP ipad2.dtb works for the emulator)
+  --dts PATH       compile a board DTS into OUT/ipad2-net.dtb
   --out DIR        output directory (default $OUT)
   --size SIZE      FFS image size (default $SIZE)
   --skip-kernel    reuse OUT/netbsd-APPLE_A5 (or fetch the built kernel)
@@ -53,6 +55,7 @@ EOF
 while [ $# -gt 0 ]; do
 	case $1 in
 	--dtb) DTB=$2; shift 2 ;;
+	--dts) DTS=$2; shift 2 ;;
 	--out) OUT=$2; shift 2 ;;
 	--size) SIZE=$2; shift 2 ;;
 	--skip-kernel) SKIP_KERNEL=1; shift ;;
@@ -68,6 +71,15 @@ ssh_d13() {
 
 mkdir -p "$OUT"
 OUT=$(CDPATH= cd -- "$OUT" && pwd)
+
+if [ -n "$DTS" ]; then
+	command -v dtc >/dev/null 2>&1 || {
+		echo "--dts needs dtc in PATH" >&2
+		exit 1
+	}
+	dtc -I dts -O dtb -o "$OUT/ipad2-net.dtb" "$DTS"
+	DTB=$OUT/ipad2-net.dtb
+fi
 
 if [ -z "$TOOLDIR" ]; then
 	TOOLDIR=$(ssh_d13 "ls -d $D13_OBJ/tooldir.* 2>/dev/null | head -n 1")
@@ -86,11 +98,58 @@ if [ "$SKIP_KERNEL" -eq 0 ]; then
 	# maxusers=64 keeps the first fork from exhausting the default table.
 	scp -q "$ROOT/tools/apple_a5_platform.c" \
 		"$D13:$D13_SRC/sys/arch/arm/apple/apple_a5_platform.c"
+	scp -q "$ROOT/tools/apple_a5_wdog.c" \
+		"$D13:$D13_SRC/sys/arch/arm/apple/apple_a5_wdog.c"
+	scp -q "$ROOT/tools/apple_a5_sdhc.c" \
+		"$ROOT/tools/apple_a5_udc.c" \
+		"$D13:$D13_SRC/sys/arch/arm/apple/"
+	scp -q "$ROOT/tools/patch-apple-a5-net.py" "$D13:/tmp/"
 	ssh_d13 "cd $D13_SRC/sys/arch/evbarm/conf &&
 		if grep -q '^maxusers' APPLE_A5; then
 			sed -i 's/^maxusers.*/maxusers 64/' APPLE_A5
 		else
 			echo 'maxusers 64' >> APPLE_A5
+		fi
+		if ! grep -q 'apple_a5_wdog.c' files.apple_a5_boot; then
+			printf '%s\n' '' '# Apple A5 watchdog' \
+			    'device applea5wdog: sysmon_wdog' \
+			    'attach applea5wdog at fdt with apple_a5_wdog' \
+			    'file arch/arm/apple/apple_a5_wdog.c apple_a5_wdog' \
+			    >> files.apple_a5_boot
+		fi
+		if ! grep -q '^applea5wdog' APPLE_A5; then
+			printf '%s\n' 'applea5wdog* at fdt?' >> APPLE_A5
+		fi
+		python3 /tmp/patch-apple-a5-net.py --src $D13_SRC
+		if ! grep -q 'apple_a5_sdhc.c' files.apple_a5_boot; then
+			printf '%s\n' '' '# Apple A5 SDIO' \
+			    'attach sdhc at fdt with apple_a5_sdhc' \
+			    'file arch/arm/apple/apple_a5_sdhc.c apple_a5_sdhc' \
+			    >> files.apple_a5_boot
+		fi
+		if ! grep -q 'apple_a5_udc.c' files.apple_a5_boot; then
+			printf '%s\n' '' '# Apple A5 DWC2 device-mode CDC-ECM' \
+			    'device applea5udc: ether, ifnet' \
+			    'attach applea5udc at fdt' \
+			    'file arch/arm/apple/apple_a5_udc.c applea5udc' \
+			    >> files.apple_a5_boot
+		fi
+		if ! grep -q '^sdhc\* at fdt?' APPLE_A5; then
+			printf '%s\n' 'sdhc* at fdt?' 'sdmmc* at sdmmcbus?' \
+			    'bwfm* at sdmmc?' >> APPLE_A5
+		fi
+		if ! grep -q '^applea5udc\*' APPLE_A5; then
+			printf '%s\n' 'applea5udc* at fdt?' >> APPLE_A5
+		fi
+		if ! grep -q '^options[[:space:]]*INET' APPLE_A5; then
+			printf '%s\n' 'options INET' >> APPLE_A5
+		fi
+		if ! grep -q '^pseudo-device[[:space:]]*bpfilter' APPLE_A5; then
+			printf '%s\n' 'pseudo-device bpfilter' >> APPLE_A5
+		fi
+		if ! grep -q 'dev/sdmmc/files.sdmmc' files.apple_a5_boot; then
+			printf '%s\n' 'include "dev/sdmmc/files.sdmmc"' \
+			    >> files.apple_a5_boot
 		fi
 		$TOOLDIR/bin/nbconfig APPLE_A5 &&
 		cd ../compile/APPLE_A5 &&
