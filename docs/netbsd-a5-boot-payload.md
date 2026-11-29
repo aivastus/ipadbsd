@@ -295,7 +295,61 @@ timer. `0xf0000000` is covered by the harness's identity map, but `virt` has no
 A5 UART there, so the read returns all ones instead of aborting.
 
 That is a limit of the emulator, not a verdict on the kernel: QEMU has no
-A5/Samsung UART model, so the first console write cannot complete.
+A5/Samsung UART model, so the first console write cannot complete. The next
+subsection puts a stand-in in its place.
+
+### Running past the console
+
+`--uart` patches the console UART's `reg` property in a copy of the DTB so it
+points at `0x7f000000`, a zeroed page of the 2 GiB low RAM. The kernel still
+maps that address through `bus_space_map` at its usual `0xf0000000` window,
+but the FIFO status register (`UFSTAT`, offset `0x18`) now reads zero, so the
+transmitter never looks full, and writes to `UTXH` (offset `0x20`) are
+discarded. The harness cannot do this by remapping the MMU itself:
+`armv6_start` installs the kernel's own tables, and the address comes from the
+DTB.
+
+```sh
+python3 tools/test-a5-qemu.py --payload netbsd-a5.bin --plain \
+  --dtb ipad2.dtb --uart --run 5
+```
+
+With the stub the kernel finishes console output and boots to the point where
+it needs a root device. The writes are discarded, so the log was read from the
+kernel's message buffer (`msgbufp` at `0x80255000`, 2457 bytes) through the gdb
+stub:
+
+```text
+NetBSD 10.2_STABLE (APPLE_A5) #6: Sat Nov 28 12:08:44 SST 2026
+total memory = 502 MB
+armfdt0 (root)
+simplebus0 at armfdt0: Apple iPad 2 (iPad2,1, K93AP)
+cpu0 at cpus0: Cortex-A7 r0p5 (Cortex V7A core)
+...
+exuart0 at simplebus1autoconfiguration error: : failed to decode interrupt
+appleintc0 at simplebus1: Apple AIC (65535 IRQs, 1 FIQ)
+apple_a5: 24 MHz AIC timer, 100 Hz tick
+...
+md0: internal 0 image area
+no file system for md0 (dev 0x1200)
+cannot mount root, error = 79
+root device (default md0a):
+```
+
+The new stopping point is that prompt: `cngetsn()` calls `cngetc()`, which
+polls the same UART for a key forever because the stub returns no receive
+data. That is the expected end for a payload with no ramdisk and no file
+system modules, and it is reached without a panic.
+
+Read the log with care:
+
+- The CPU line and the cache sizes are QEMU's Cortex-A7 model, not the A5's
+  Cortex-A9.
+- `appleintc0` attaches as "65535 IRQs" because its registers read back all
+  ones where `virt` has no device. The 24 MHz timer is set up, but no tick can
+  arrive without the AIC's one-shot.
+- The model string says iPad2,1/K93AP because that is the DTB being used; the
+  target is iPad2,2/K94AP.
 
 ### Still unverified for the trampoline
 

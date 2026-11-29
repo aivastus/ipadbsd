@@ -1,5 +1,24 @@
 # Release Notes
 
+## v26.11.29.0004 — Stand-in UART: the kernel boots to the root prompt
+
+**Date:** 2026-11-29
+**Status:** executed in an emulator; still not run on the iPad.
+
+`--uart` points the DTB's console UART at a zeroed RAM page, where the FIFO
+status reads "not full" and transmit writes are discarded. With it the plain
+payload finishes console output and boots: FDT, simplebus, CPU, the exynos UART
+(its interrupt decode fails), `appleintc0`, and the 24 MHz AIC timer at 100 Hz.
+It then finds no file system for `md0`, cannot mount root, and waits at the
+`root device (default md0a):` prompt in `cngetsn`/`cngetc` — the expected end
+for a payload with no ramdisk, and not a panic.
+
+The boot log came from the kernel's `msgbuf`, since the stub discards the
+console bytes. QEMU's Cortex-A7 model, not the A5, supplies the CPU and cache
+lines; the AIC reports 65535 IRQs because its registers read back all ones.
+
+Details and the excerpt: [A5 boot payload](docs/netbsd-a5-boot-payload.md).
+
 ## v26.11.28.2356 — Where the payload stops in the emulator
 
 **Date:** 2026-11-29

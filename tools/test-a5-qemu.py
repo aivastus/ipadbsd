@@ -10,6 +10,9 @@ kernel so the entry registers and the whole relocated image can be checked.
 With --plain the harness enters the payload at its final address (0x80000040)
 directly; the checks are the same minus the trampoline parameters.
 
+With --uart the DTB's console UART is pointed at a zeroed RAM page, so console
+writes complete instead of spinning on a status register.
+
 This is an execution check, not a cache-model check: QEMU does not model
 Cortex-A7/A9 caches, so the maintenance instructions are decoded and executed
 (an invalid encoding would fault before the kernel entry is reached) but
@@ -34,6 +37,7 @@ PARAMS = 0x80008FE0
 ENTRY = 0x80000040
 DTB_ADDR = 0x81000000
 PARAM_MAGIC = 0x52543541
+UART_STUB = 0x7F000000  # zeroed RAM page that stands in for the console UART
 
 
 class Rsp:
@@ -145,6 +149,58 @@ def connect(port, deadline, process=None):
     raise TimeoutError("could not connect to the gdb stub")
 
 
+
+def fdt_props(data, off_struct, off_strings):
+    """Map node path -> {property: (offset, length)} for a flattened device tree."""
+    pos, path, nodes = off_struct, [], {}
+    while True:
+        tag = struct.unpack_from(">I", data, pos)[0]
+        pos += 4
+        if tag == 1:  # FDT_BEGIN_NODE
+            end = data.index(b"\0", pos)
+            path.append(data[pos:end].decode())
+            pos = (end + 4) & ~3
+        elif tag == 2:  # FDT_END_NODE
+            path.pop()
+        elif tag == 3:  # FDT_PROP
+            length, nameoff = struct.unpack_from(">II", data, pos)
+            pos += 8
+            name_end = data.index(b"\0", off_strings + nameoff)
+            name = data[off_strings + nameoff:name_end].decode()
+            key = "/" + "/".join(node for node in path if node)
+            nodes.setdefault(key, {})[name] = (pos, length)
+            pos = (pos + length + 3) & ~3
+        elif tag in (4, 9):  # FDT_NOP, FDT_END
+            if tag == 9:
+                return nodes
+        else:
+            raise ValueError(f"unexpected FDT tag {tag} at {pos - 4:#x}")
+
+
+def patch_uart_dtb(src, dst, stub_pa):
+    """Point the console UART's reg at a RAM page; returns the original address."""
+    data = bytearray(pathlib.Path(src).read_bytes())
+    if data[:4] != b"\xd0\x0d\xfe\xed":
+        raise ValueError("DTB does not start with the FDT magic")
+    nodes = fdt_props(data, struct.unpack_from(">I", data, 8)[0],
+                      struct.unpack_from(">I", data, 12)[0])
+    chosen = nodes.get("/chosen", {})
+    if "stdout-path" not in chosen:
+        raise ValueError("DTB has no /chosen/stdout-path")
+    offset, length = chosen["stdout-path"]
+    console = data[offset:offset + length].rstrip(b"\0").decode().split(":")[0]
+    node = nodes.get(console)
+    if node is None or "reg" not in node:
+        raise ValueError(f"no reg property for console node {console}")
+    reg_offset, reg_length = node["reg"]
+    if reg_length < 4:
+        raise ValueError("console reg property is too short")
+    old = struct.unpack_from(">I", data, reg_offset)[0]
+    struct.pack_into(">I", data, reg_offset, stub_pa)
+    pathlib.Path(dst).write_bytes(data)
+    return old
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--payload", required=True)
@@ -157,6 +213,8 @@ def main():
     parser.add_argument("--timeout", type=float, default=120.0)
     parser.add_argument("--run", type=float, metavar="SECONDS",
                         help="keep executing past the entry checks, sampling the PC")
+    parser.add_argument("--uart", action="store_true",
+                        help="patch the DTB's console UART onto a zeroed RAM page")
     parser.add_argument("--log", help="keep the emulator log here")
     args = parser.parse_args()
 
@@ -173,6 +231,14 @@ def main():
 
     workdir = pathlib.Path(tempfile.mkdtemp(prefix="a5-qemu-"))
     harness = build_harness(workdir, load)
+    dtb_path = pathlib.Path(args.dtb).resolve() if args.dtb else None
+    if args.uart:
+        if dtb_path is None:
+            parser.error("--uart requires --dtb")
+        patched = workdir / "dtb-uart-stub.dtb"
+        old_pa = patch_uart_dtb(dtb_path, patched, UART_STUB)
+        print(f"uart stub: {old_pa:#x} -> {UART_STUB:#x} (zeroed RAM page)")
+        dtb_path = patched
     log_path = pathlib.Path(args.log) if args.log else workdir / "qemu.log"
     port = free_port()
 
@@ -184,9 +250,9 @@ def main():
         "-device", f"loader,file={payload_path},addr={load:#x},force-raw=on",
         "-device", f"loader,file={harness},addr={HARNESS_LOAD:#x},force-raw=on",
     ]
-    if args.dtb:
+    if dtb_path is not None:
         command += ["-device",
-                    f"loader,file={pathlib.Path(args.dtb).resolve()},addr={DTB_ADDR:#x},force-raw=on"]
+                    f"loader,file={dtb_path},addr={DTB_ADDR:#x},force-raw=on"]
     emu_log = workdir / "qemu-trace.log"
     if args.run:
         command[1:1] = ["-d", "int,guest_errors", "-D", str(emu_log)]
