@@ -255,7 +255,7 @@ ssh_d13 "set -eu
 		$TOOLDIR/bin/armv7--netbsdelf-eabihf-readelf -d ramdisk-tools | grep -q NEEDED; then
 		$CC -static --sysroot=$D13_DESTDIR -o ramdisk-tools ramdisk-tools.o \
 			dmesg.cro uname.cro date.cro pwd.cro sleep.cro sync.cro \
-			mount.cro umount.cro fsck_ffs.cro reboot.cro \
+			mount.cro umount.cro fsck_ffs.cro reboot.cro wdogctl.cro \
 			-lkvm -lm -lutil -lprop
 	fi
 	$STRIP ramdisk-tools
@@ -273,9 +273,12 @@ for b in sh ls cat echo ps df mkdir rm; do
 	cp "$O/bin/$b/$b" "$R/bin/$b"
 done
 cp /tmp/ramdisk-tools "$R/bin/ramdisk-tools"
-for p in dmesg uname date pwd sleep sync mount umount fsck_ffs reboot; do
+for p in dmesg uname date pwd sleep sync mount umount fsck_ffs reboot wdogctl; do
 	ln -s /bin/ramdisk-tools "$R/bin/$p"
 done
+# The watchdog is minor 1 of sysmon; wdogctl opens /dev/sysmon there.
+mknod "$R/dev/sysmon" c 250 1
+chmod 600 "$R/dev/sysmon"
 mknod "$R/dev/console" c 2 0
 mknod "$R/dev/null" c 0 2
 mknod "$R/dev/zero" c 0 3

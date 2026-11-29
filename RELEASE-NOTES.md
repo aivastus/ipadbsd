@@ -1,5 +1,23 @@
 # Release Notes
 
+## v26.11.29.2247 — Disarm the boot deadline from the ramdisk
+
+**Date:** 2026-11-29
+**Status:** builds and the emulator gate PASSes; `wdogctl` was not run, and
+the A5 watchdog is hardware-only.
+
+The 120-second deadline was armed on purpose but could not be disarmed from
+the ramdisk, so every boot reset after two minutes.  `wdogctl` is now in the
+crunch list, linked into the static `ramdisk-tools`, symlinked into `/bin`,
+and the image creates `/dev/sysmon` as char 250, minor 1, the watchdog's
+sysmon minor.  At `# `, `wdogctl -d` stops the timer and `wdogctl -e -p 120`
+arms it again at the driver's maximum.
+
+The build confirms the symlink, its target and the device node (`250,1`,
+mode 600) in the staged tree, and the wdogctl RCS string is in the stripped
+binary; the emulator still cannot type at a shell, so the ioctl path is
+checked only by inspection.
+
 ## v26.11.29.2244 — Wrap and check the PC-less kernelcache
 
 **Date:** 2026-11-29

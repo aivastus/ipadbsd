@@ -74,7 +74,8 @@ UART:
 
 1. `A5BOOT netbsd` from the loader, within a second.
 2. `NetBSD/evbarm (fdt) booting ...` and the device list.
-3. `ramdisk: root mounted, init running`, then `# `.
+3. `ramdisk: root mounted, init running`, then `# `.  Run `wdogctl -d` there
+   unless you want the 120-second deadline to reset the iPad.
 
 If the banner appears but the kernel does not, suspect the hand-off
 (`tools/test-a5-qemu.py --bundle` exercises it in the emulator).  If nothing
@@ -230,9 +231,16 @@ needs no System-partition staging.
 The kernel arms a 120-second watchdog deadline at attach and nothing pets it,
 so a boot that reaches `# ` still resets after two minutes.  That is the
 intended bring-up behaviour: an unattended iPad always comes back.  The
-ramdisk does not carry `wdogctl(8)` yet, so the deadline cannot be disarmed
-from it; a longer interactive session needs that utility added to
-`tools/a5-ramdisk-tools.mk`.
+ramdisk carries `wdogctl(8)` and the `/dev/sysmon` node it opens (char 250,
+minor 1), so at `# ` disarm the timer before the two minutes are up:
+
+```sh
+wdogctl -d
+```
+
+`wdogctl -e -p 120` re-arms it at the driver's maximum.  Disarming removes
+the only automatic way back to iOS, so keep another route (the UART, or a
+planned Home+Power) within reach before doing it.
 
 ## Recovery
 
@@ -240,7 +248,7 @@ from it; a longer interactive session needs that utility added to
 | --- | --- |
 | No output, stays dark | Wait for the loader's watchdog (30 s) or the kernel's (120 s). |
 | Still nothing after minutes | Hold Home+Power to force a reset. |
-| Boots, then resets after 120 s | The boot deadline; expected without `wdogctl`. |
+| Boots, then resets after 120 s | The boot deadline; run `wdogctl -d` at `# ` in time. |
 | Reaches `# ` but wifi/sdio lines look wrong | Expected on the first run; capture the whole boot with `tools/a5-console-log.py` if the CDC-ACM console is up. |
 
 ## What to record

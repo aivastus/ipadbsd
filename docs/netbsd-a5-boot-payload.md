@@ -316,7 +316,9 @@ the iPad until someone holds Home+Power. Instead it registers with NetBSD's
 `sysmon_wdog` API and arms a 120-second bring-up deadline in user-tickle mode,
 so sysmon records it as armed while nothing pets it. A boot that has not
 reached a shell by then resets the SoC and returns to iOS; a boot that has can
-disarm it with `wdogctl -d` (or re-arm a different period with `wdogctl -w`).
+disarm it with `wdogctl -d` (or re-arm a different period with
+`wdogctl -e -p N`; the driver caps the period at 120 s).  The ramdisk carries
+`wdogctl(8)` and creates `/dev/sysmon` as char 250, minor 1.
 The deadline covers hangs with interrupts off, which a kernel callout would
 not. `apple_a5_platform_reset()` arms the same counter for a one-second reset
 and waits, so the ramdisk's `reboot` command now has a hardware path instead of

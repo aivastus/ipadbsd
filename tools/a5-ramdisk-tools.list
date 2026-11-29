@@ -9,3 +9,4 @@ PROG mount
 PROG umount
 PROG fsck_ffs
 PROG reboot
+PROG wdogctl
