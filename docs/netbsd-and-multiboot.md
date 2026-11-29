@@ -96,6 +96,33 @@ None of these exist in NetBSD today and would require custom drivers:
 - **GPU Acceleration:** PowerVR SGX543MP2 DRM + Mesa driver (huge undertaking;
   stick to `simplefb` on NetBSD).
 
+### Input for a framebuffer console
+
+The framebuffer console (see
+[`netbsd-a5-boot-payload.md`](netbsd-a5-boot-payload.md)) draws text but has
+nothing to type at it with. NetBSD 10.2 does not ship a GPIO keyboard driver:
+`dev/gpio` has `gpiobutton(4)`, which turns a GPIO into power-button events,
+but no `gpiokeys(4)`, and there is no A5 GPIO controller driver either. Home,
+Hold, Volume and Mute are GPIO/PMU lines today, so they cannot become a
+keyboard without two new drivers.
+
+The realistic options, smallest first:
+
+1. **USB host mode with a keyboard.** Needs the OTG PHY driver
+   (`phy-apple-s5l-usb`) and `dwctwo(4)` in host mode, then `uhub`/`ukbd` and
+   `wskbd` come for free -- along with mass storage. This is the same gap
+   Cascadia still lists as unfinished, and the A5 ADT tuning values are
+   already recorded in the DTS for it.
+2. **Zephyr2 touch over SPI1.** The correct long-term answer and what Linux
+   uses: an SPI driver, the interrupt, Apple's `K93.mtprops`/`K94.mtprops`
+   firmware and per-device `mtcal.bin` calibration, then a `wsmouse` device.
+   More work than a keyboard and useless for a shell without a soft keyboard.
+3. **No local input.** Keep the serial console for typing and the screen for
+   reading. Acceptable for bring-up, not for a usable machine.
+
+Until one of these lands, the framebuffer console is a display, not a
+terminal.
+
 ### Licensing Note (Clean-Room Care)
 
 - **Project Cascadia** is licensed under **GPL-2.0**.

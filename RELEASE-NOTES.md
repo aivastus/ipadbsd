@@ -1,5 +1,35 @@
 # Release Notes
 
+## v26.11.29.2202 — Framebuffer console on the loader's panel
+
+**Date:** 2026-11-29
+**Status:** attaches and renders in `qemu-system-arm`; the panel has not been
+driven from NetBSD on hardware.
+
+The bundle loader leaves 1024x768x32 at `0x9f6fc000` scanning out, so the
+kernel can put a console there without a display-controller driver.  The DTS
+gains a `simple-framebuffer` node and `APPLE_A5` gains `genfb`, `wsdisplay`,
+`WSEMUL_VT100` and `WSDISPLAY_MULTICONS`.
+
+`format` is `x8r8g8b8`, not the panel's real `a8r8g8b8`: NetBSD 10.2's
+`simplefb` has no case for the latter, and the two name the same byte order in
+memory (B, G, R plus one byte the panel ignores).  Multicons is what keeps the
+serial console: `wsdisplay_cnattach()` makes the framebuffer `cn_tab` and halts
+the old console, but forwards every byte to it as well.
+
+Verified in QEMU: `genfb0 ... Simple Framebuffer (1024x768 32-bpp @
+0x9f6fc000)`, `wsdisplay0 at genfb0: console`, the serial log continues to the
+shell, and the first 32 KB of the region holds 1093 non-zero words in two
+values -- text on a cleared background.  `tools/test-a5-qemu.py` now finds the
+node in the DTB and fails the gate if the framebuffer was never drawn; it reads
+with the gdb stub's physical-memory mode because the kernel maps the panel into
+its own I/O window.
+
+Still output only: there is no keyboard path yet, and `genfb` attaches during
+autoconf, so early boot and panics stay on the serial console.  The hand-off
+document now records the geometry, and the multi-boot notes record the input
+options (USB host keyboard, Zephyr2 touch, or serial only).
+
 ## v26.11.29.2153 — Build-time boot -v for the payload DTB
 
 **Date:** 2026-11-29

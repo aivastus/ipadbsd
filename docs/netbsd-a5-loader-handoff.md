@@ -117,6 +117,15 @@ the loader passes.
 - The loader draws to the K93 framebuffer at `0x9f6fc000` before the jump. A
   wrong framebuffer address on another board would fault before any UART
   output; build a loader with the drawing disabled for the first NetBSD boot.
+- That region is 4 MiB (`0x9f6fc000`-`0x9fafbfff`), 1024x768 at 32 bpp with a
+  4096-byte stride and `a8r8g8b8` pixels; Linux reserves it `nomap` and
+  non-reusable. It lies just above the RAM the memory node declares
+  (`0x80000000 + 0x1f6fc000`), so NetBSD's `simple-framebuffer` node needs no
+  reserved-memory carveout. Because the loader already drew there, a NetBSD
+  `genfb` console can reuse the panel without touching the display
+  controller -- provided the loader does not blank it and the backlight stays
+  on. On a board whose framebuffer is elsewhere, the node's `reg` is wrong and
+  the console writes go to unused memory instead of the panel.
 
 ## The probe
 

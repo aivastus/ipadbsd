@@ -256,6 +256,56 @@ The NetBSD gate and charger writes have still not run: no 30-pin UART
 breakout is attached, no NetBSD boot chain is staged on the device, and the
 NetBSD UDC driver offers no serial console over USB.
 
+## Framebuffer console
+
+The bundle loader draws to a 4 MiB region at `0x9f6fc000` before it jumps, and
+iBEC leaves the panel and its backlight running, so a console needs no
+display-controller driver. `tools/dts/apple-a5-ipad2-net.dts` describes it:
+
+```dts
+framebuffer@9f6fc000 {
+	compatible = "simple-framebuffer";
+	reg = <0x9f6fc000 0x400000>;
+	width = <1024>;
+	height = <768>;
+	stride = <4096>;
+	format = "x8r8g8b8";
+};
+```
+
+The scanout format is `a8r8g8b8` (from the Linux boot log), which NetBSD
+10.2's `simplefb` does not name. `x8r8g8b8` is the same byte order in memory
+-- B, G, R, then a byte the panel ignores -- so declaring that one gives the
+right colours and leaves only the unused alpha byte written as zero.
+
+`APPLE_A5` now builds `genfb* at fdt?`, `wsdisplay* at wsemuldisplaydev?`,
+`options WSEMUL_VT100`, one default screen and `options
+WSDISPLAY_MULTICONS`. Multicons is what keeps both consoles: the attach path
+makes the framebuffer `cn_tab` and halts the old console, but with
+MULTICONS it also forwards every byte to `wsdisplay_ocn->cn_putc`, so the
+serial console keeps producing output.
+
+In the emulator the gate reports:
+
+```text
+genfb0 at simplebus0: Simple Framebuffer (1024x768 32-bpp @ 0x9f6fc000)
+wsdisplay0 at genfb0: console (default, vt100 emulation)
+framebuffer 0x9f6fc000: 1093/8192 non-zero words, 2 distinct
+```
+
+`tools/test-a5-qemu.py` finds the node by compatible string, samples the
+first 32 KB and fails the gate if the region was never drawn. The read uses
+the gdb stub's physical-memory mode (`Qqemu.PhyMemMode:1`); virtual mode
+faults, because the kernel maps the panel into its own I/O window.
+
+Two limits. It is output-only: nothing in the tree provides a keyboard, so
+the prompt on the panel cannot be typed at (see the input-path note in
+[`netbsd-and-multiboot.md`](netbsd-and-multiboot.md)). And `genfb` attaches
+during autoconf, so early boot and panics remain on the serial console; the
+screen only starts at the first message after `wsdisplay0` attaches. The
+panel state at hand-off is also unproven -- if a loader blanks the display or
+kills the backlight, these writes land in memory that nothing scans out.
+
 ## Reset and watchdog
 
 The A5 DTB's `timer@f103020` node (`apple,s5l8940x-wdt-timer`) is claimed by

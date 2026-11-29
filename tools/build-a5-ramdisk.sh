@@ -173,6 +173,20 @@ if [ "$SKIP_KERNEL" -eq 0 ]; then
 		if ! grep -q '^pseudo-device[[:space:]]*loop' APPLE_A5; then
 			printf '%s\n' 'pseudo-device loop' >> APPLE_A5
 		fi
+		# The loader leaves the panel scanning out of the DTB's
+		# simple-framebuffer node, so genfb can put a console there.
+		# MULTICONS keeps the serial console: wsdisplay forwards
+		# every byte to the console it replaced.
+		if ! grep -q '^genfb\*' APPLE_A5; then
+			printf '%s\n' '' '# Framebuffer console (loader leaves the panel on)' \
+			    'genfb* at fdt?' \
+			    'wsdisplay* at wsemuldisplaydev?' \
+			    'options WSEMUL_VT100' \
+			    'options WSDISPLAY_DEFAULTSCREENS=1' \
+			    'options WSDISPLAY_MULTICONS' \
+			    'pseudo-device wsfont' \
+			    >> APPLE_A5
+		fi
 		# config(8) writes into ../compile/APPLE_A5 but will not create it.
 		mkdir -p ../compile/APPLE_A5 &&
 		$TOOLDIR/bin/nbconfig APPLE_A5 &&

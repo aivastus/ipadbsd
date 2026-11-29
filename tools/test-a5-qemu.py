@@ -199,6 +199,24 @@ def fdt_props(data, off_struct, off_strings):
             raise ValueError(f"unexpected FDT tag {tag} at {pos - 4:#x}")
 
 
+def find_framebuffer(dtb_path):
+    """Return (address, size) of a simple-framebuffer node, or None."""
+    data = bytearray(pathlib.Path(dtb_path).read_bytes())
+    nodes = fdt_props(data, struct.unpack_from(">I", data, 8)[0],
+                      struct.unpack_from(">I", data, 12)[0])
+    for props in nodes.values():
+        if "compatible" not in props or "reg" not in props:
+            continue
+        offset, length = props["compatible"]
+        if b"simple-framebuffer" not in data[offset:offset + length].split(b"\0"):
+            continue
+        reg_offset, reg_length = props["reg"]
+        addr = struct.unpack_from(">I", data, reg_offset)[0]
+        size = struct.unpack_from(">I", data, reg_offset + 4)[0] if reg_length >= 8 else 0x4000
+        return addr, size
+    return None
+
+
 def patch_uart_dtb(src, dst, stub_pa):
     """Point the console UART's reg at a RAM page; returns the original address."""
     data = bytearray(pathlib.Path(src).read_bytes())
@@ -266,6 +284,7 @@ def main():
         old_pa = patch_uart_dtb(dtb_path, patched, UART_STUB)
         print(f"uart stub: {old_pa:#x} -> {UART_STUB:#x} (zeroed RAM page)")
         dtb_path = patched
+    framebuffer = find_framebuffer(dtb_path) if dtb_path is not None else None
     log_path = pathlib.Path(args.log) if args.log else workdir / "qemu.log"
     port = free_port()
 
@@ -434,6 +453,31 @@ def main():
                     "console did not reach the /etc/rc marker")
             elif prompt not in bytes(text[marker_end:]):
                 print("note: no shell prompt captured after /etc/rc")
+        if framebuffer is not None:
+            addr, size = framebuffer
+            sample = min(size, 0x8000)
+            # The kernel maps the panel into its own I/O window, so a
+            # virtual-mode read of the physical address would fault.  QEMU
+            # has a physical-memory mode for the gdb stub.
+            pixels = None
+            try:
+                rsp.cmd("Qqemu.PhyMemMode:1")
+                pixels = rsp.read(addr, sample, chunk=0x1000)
+            except (socket.timeout, RuntimeError) as exc:
+                print(f"framebuffer {addr:#x}: not readable ({exc})")
+            finally:
+                try:
+                    rsp.cmd("Qqemu.PhyMemMode:0")
+                except (socket.timeout, RuntimeError):
+                    pass
+            if pixels is not None:
+                words = struct.unpack(f"<{len(pixels) // 4}I", pixels)
+                nonzero = sum(1 for word in words if word)
+                print(f"framebuffer {addr:#x}: {nonzero}/{len(words)} non-zero words, "
+                      f"{len(set(words))} distinct")
+                if nonzero == 0:
+                    failure = failure or AssertionError(
+                        f"framebuffer at {addr:#x} was never drawn")
     except Exception as exc:  # noqa: BLE001 - report the reason for the failure
         failure = exc
     finally:
