@@ -50,6 +50,11 @@ documented by Project Cascadia's ADT extraction:
 - **Battery Fuel Gauge:** TI `bq27540` over HDQ.
 - **Wi-Fi:** Broadcom `BCM4329` on SDIO (`arm-io/sdio`, `0x30000000`, IRQ 39;
   Apple module CIS reports `P=K94`).
+- **Console UART0:** Samsung S3C-derived UART at physical `0x32500000`, IRQ 21.
+  Cascadia's DTS identifies it as the boot console the 30-pin connector
+  carries.  iBEC leaves it configured; the loader and probe assume 8N1 at
+  whatever baud iBoot set, poll `UFSTAT` at `+0x18` and write `UTXH` at
+  `+0x20`.
 - **Bluetooth:** Broadcom `BCM4329C0` (classic BT, no BLE) on UART3
   (`0x32800000`, IRQ 24).
 - **Touch Digitizer:** Apple Zephyr2 `Z2F13,2` on SPI1.
@@ -63,6 +68,48 @@ documented by Project Cascadia's ADT extraction:
   light sensor (I2C2 `0x39`).
 - **Buttons:** Home (GPIO 0), Hold/Power (GPIO 1), Volume Up/Down (GPIO 57/59),
   Side/Mute switch (GPIO 50), Smart Cover sensor (PMU GPIO 14).
+
+### Device Tree `soc@30000000` Addresses vs Physical Addresses
+
+The DTS puts the peripherals under
+
+```text
+soc@30000000 {
+	ranges = <0 0x30000000 0x10000000>;
+};
+```
+
+so every child `reg` is an offset that the kernel adds `0x30000000` to.  The
+numbers inside the nodes are **not** addresses the CPU can use, and the
+loader/probe constants are the translated ones:
+
+| Node | DT `reg` | Physical |
+| --- | --- | --- |
+| `uart0` (console, 30-pin) | `0x2500000` | `0x32500000` |
+| `uart3` (Bluetooth) | `0x2800000` | `0x32800000` |
+| `aic` (AIC1) | `0xf200000` | `0x3f200000` |
+| AIC1 24 MHz timer counter | AIC + `0x20` / `0x28` | `0x3f200020` / `0x3f200028` |
+| AIC1 timer control | AIC + `0x5010` (iBoot alias `+0x2010`) | `0x3f205010` |
+| `timer@f103020` (watchdog) | `0xf103020` | `0x3f103020` |
+| `sdio-ps@f1010b8` (PMGR gate) | `0xf1010b8` | `0x3f1010b8` |
+| `gpio@fa00000` | `0xfa00000` | `0x3fa00000` |
+
+The timer is the one block where `AIC+0x2000` is a real iBoot window but not
+the one this port drives: iBoot's alias is `AIC+0x2010`, Linux and NetBSD use
+the per-CPU copy at `AIC+0x5010`, and the free-running counter is at
+`AIC+0x20`/`+0x28` (see [AIC1 and the A5 timer](netbsd-a5-aic-and-timer.md)).
+
+Two mistakes follow from missing the translation:
+
+- Using `0x2500000` for the console UART prints nowhere; `0x32500000` is the
+  port iBEC configured and Linux boots with
+  `earlycon=s3c6400,0x32500000`.
+- Adding `0x80000000` to a DT value (for example `0x82500000`, or
+  `0x82000000` for the AIC) lands in the DRAM window at `0x80000000`, so
+  writing there corrupts memory instead of reaching a device.
+
+The framebuffer at `0x9f6fc000` is outside this window, in RAM above the
+memory node, and is not translated.
 
 ### `K94AP` (`iPad2,2` GSM) Additions vs `K93AP` (`iPad2,1` Wi-Fi)
 
