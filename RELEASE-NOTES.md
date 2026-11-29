@@ -1,5 +1,32 @@
 # Release Notes
 
+## v26.11.29.2238 — A CDC-ACM console on the A5 UDC
+
+**Date:** 2026-11-29
+**Status:** builds and the emulator gate PASSes; the console path has not run
+against a USB host yet.
+
+The UDC gadget carried only ECM, so NetBSD had no console without the 30-pin
+UART breakout even though Linux on the same controller shows the hardware
+supports ACM (`/dev/ttyGS0`).  The configuration now declares a second IAD
+group, a CDC ACM control interface (2) and data interface (3), with EP4 for
+notifications, EP5 bulk IN, and EP6 bulk OUT; the device class becomes
+multifunction so both functions bind.
+
+`apple_a5_udc` installs a console tee when the host sends
+`SET_CONFIGURATION`: kernel output goes to both the previous console and EP5,
+and `cngetc()` returns bytes the host typed into the ACM endpoint before
+falling back to the old console.  The tee inherits `cn_dev`, so `/dev/console`
+still opens the UART and the framebuffer console keeps working.  Nothing
+changes in QEMU, where no host enumerates the gadget and the tee is never
+installed.  `SET_LINE_CODING` is acknowledged (the seven data bytes are read
+and discarded), `GET_LINE_CODING` reports 115200 8N1, and
+`SET_CONTROL_LINE_STATE` is accepted.
+
+The tee only exists after the host configures the gadget; if it never
+enumerates, output stays on the UART unchanged.  Input over ACM is queued by
+the interrupt handler and consumed by the polled console read.
+
 ## v26.11.29.2220 — Bootable bundle and the hardware runbook
 
 **Date:** 2026-11-29

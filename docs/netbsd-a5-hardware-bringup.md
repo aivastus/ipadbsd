@@ -1,8 +1,10 @@
 # First NetBSD boot on a real iPad
 
 Nothing in this repository has run on an iPad yet.  This is the order that
-keeps a failure recoverable, given two constraints: the 30-pin UART is the
-only console NetBSD has, and a hung kernel cannot be typed at.
+keeps a failure recoverable, given two constraints: NetBSD only gets a console
+when the 30-pin UART is attached, or when a USB host enumerates the CDC-ACM
+interface `apple_a5_udc` now exposes and the kernel tees its console there;
+and a hung kernel cannot be typed at.
 
 ## Before anything
 
