@@ -208,7 +208,9 @@ way a tethered NetBSD run needs them.
   `dev/sdmmc` calls it, so `apple_a5_sdhc_card_probe()` calls
   `apple_a5_pmu_wifi_power()` (exported by the platform glue) after bus power
   is applied, waits 100 ms for the chip's boot ROM, then clocks the bus at
-  400 kHz and sends CMD5.
+  400 kHz and sends CMD5.  Under `boot -v` the helper reports the register
+  before and after, e.g. `apple_a5: PMU 0x64 REG_ON 0x09 -> 0x0b`, and says
+  so when the bit was already set or the read or write failed.
 - **D1946 USB input limit.** Register `0x3d` is the input current limit;
   iBEC hands over with it at `0x02`, about 100 mA, while a tethered iPad 2
   draws 500-750 mA. The encoding is 12.5 mA a step from 75 mA

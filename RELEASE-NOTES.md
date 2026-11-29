@@ -1,5 +1,24 @@
 # Release Notes
 
+## v26.11.29.2148 — Report the REG_ON register under boot -v
+
+**Date:** 2026-11-29
+**Status:** builds and the emulator gate PASSes; the line has not been seen on
+hardware.
+
+`apple_a5_pmu_wifi_power()` now logs what the D1946 held and what the
+read-back says, so the first hardware boot answers whether the release took
+instead of only whether CMD5 later failed:
+
+```text
+apple_a5: PMU 0x64 REG_ON 0x09 -> 0x0b
+```
+
+When bit 1 is already set it prints the value it found; an unreadable
+register or a failed write prints the register and the error.  All of it is
+`aprint_verbose`, so a normal boot stays quiet, and the SDIO driver no longer
+prints its own line for the same failure.
+
 ## v26.11.29.2147 — Release the BCM4329 from reset before probing SDIO
 
 **Date:** 2026-11-29

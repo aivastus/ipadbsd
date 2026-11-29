@@ -187,7 +187,6 @@ apple_a5_sdhc_card_probe(struct apple_a5_sdhc_softc *sc)
 	uint16_t clk, status, eintr;
 	uint32_t resp;
 	u_int div, i;
-	int error;
 	bool present;
 
 	/* 3.3 V onto the bus.  sdhc(4) resets this host again anyway. */
@@ -203,11 +202,9 @@ apple_a5_sdhc_card_probe(struct apple_a5_sdhc_softc *sc)
 	 * deasserted, and a chip held in reset never answers CMD5; Linux does
 	 * this with an mmc-pwrseq, so the tree's reset sequencing is power,
 	 * REG_ON, 100 ms for the boot ROM, then the identification clock.
+	 * The helper reports the register before and after under boot -v.
 	 */
-	error = apple_a5_pmu_wifi_power();
-	if (error != 0)
-		aprint_verbose_dev(sc->sc_base.sc_dev,
-		    "couldn't release the Wi-Fi reset (%d)\n", error);
+	(void)apple_a5_pmu_wifi_power();
 	sdmmc_delay(100000);
 
 	/*

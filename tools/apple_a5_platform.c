@@ -258,17 +258,36 @@ apple_a5_pmu_read(uint32_t *value)
 int
 apple_a5_pmu_wifi_power(void)
 {
-	uint8_t v;
+	uint8_t before, after;
 	int error;
 
-	error = apple_a5_pmu_read_reg(APPLE_A5_PMU_WIFI_REG, &v, 1);
-	if (error != 0)
+	error = apple_a5_pmu_read_reg(APPLE_A5_PMU_WIFI_REG, &before, 1);
+	if (error != 0) {
+		aprint_verbose("apple_a5: PMU 0x%02x unreadable (%d)\n",
+		    APPLE_A5_PMU_WIFI_REG, error);
 		return error;
-	if ((v & APPLE_A5_PMU_WIFI_ON) != 0)
+	}
+	if ((before & APPLE_A5_PMU_WIFI_ON) != 0) {
+		aprint_verbose("apple_a5: PMU 0x%02x REG_ON already set "
+		    "(%#04x)\n", APPLE_A5_PMU_WIFI_REG, before);
 		return 0;
+	}
 
-	return apple_a5_pmu_write_reg(APPLE_A5_PMU_WIFI_REG,
-	    v | APPLE_A5_PMU_WIFI_ON);
+	error = apple_a5_pmu_write_reg(APPLE_A5_PMU_WIFI_REG,
+	    before | APPLE_A5_PMU_WIFI_ON);
+	if (error != 0) {
+		aprint_verbose("apple_a5: PMU 0x%02x REG_ON write failed "
+		    "(%d)\n", APPLE_A5_PMU_WIFI_REG, error);
+		return error;
+	}
+
+	/* The read-back is the point of the message: did the bit stick? */
+	if (apple_a5_pmu_read_reg(APPLE_A5_PMU_WIFI_REG, &after, 1) != 0)
+		after = 0xff;
+	aprint_verbose("apple_a5: PMU 0x%02x REG_ON %#04x -> %#04x\n",
+	    APPLE_A5_PMU_WIFI_REG, before, after);
+
+	return 0;
 }
 
 /*
