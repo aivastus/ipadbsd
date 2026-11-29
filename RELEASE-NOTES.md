@@ -1,5 +1,26 @@
 # Release Notes
 
+## v26.11.29.0030 — iBEC hand-off disassembled; loader probe added
+
+**Date:** 2026-11-29
+**Status:** probe checked in an emulator; disassembly from the K93 iBEC; not
+run on the iPad.
+
+The K93 autogo hook at `0x9ff2366c` branches to a trampoline at `0x9ff45c80`
+that `blx`es the USB transfer buffer after a cache flush, with the MMU and
+caches still on and no Linux registers set. Cascadia's bundle loader then
+flushes L1/L2, clears SCTLR M/C/I/Z and enters `0x80008000` with `r0 = 0`,
+`r1 = ~0` and `r2` set to the DTB appended to the image, not the manifest's
+`0x81000000`.
+
+`tools/a5-loader-probe.S` reports that state over the A5 UART, including
+SCTLR, TTBR0, CPSR, MIDR and the FDT magic at `r2`, and arms a 30-second
+watchdog reset. `tools/test-a5-probe.py` checks it under `qemu-system-arm`
+(PASS). The kernel still boots through the trampoline with the UART stub to
+the root prompt (2232 bytes, PASS).
+
+Details: [iBEC and the A5 loader hand-off](docs/netbsd-a5-loader-handoff.md).
+
 ## v26.11.29.0007 — Console captured live through a UART watchpoint
 
 **Date:** 2026-11-29
