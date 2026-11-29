@@ -12,6 +12,13 @@
  * phase.  These are the two quirks that matter before the BCM4329 can
  * even be enumerated; the CIS quirks are handled by the SDIO layer and
  * the firmware is the remaining userspace/firmware problem.
+ *
+ * The bus is only handed to sdhc(4) after a bounded probe of the block
+ * and of the card.  There is no card-detect pin, and sdmmc(4) keeps
+ * config_pending raised until its probe of the card completes, so
+ * mountroot waits for it; a block that is unclocked, or a chip that
+ * never answers, would otherwise hold up boot for one command timeout
+ * after another with nothing on the console to explain it.
  */
 
 #include <sys/cdefs.h>
@@ -31,7 +38,10 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #include <dev/sdmmc/sdmmcvar.h>
 
 #define	A5_SDIO_CLKBASE_KHZ	48000
+#define	A5_SDIO_INIT_CLK_KHZ	400
+#define	A5_SDIO_CMD5		5
 #define	A5_SDIO_CMD53		53
+#define	A5_SDIO_PROBE_MS	200
 #define	A5_SDIO_CCCR_REV	0x08
 
 struct apple_a5_sdhc_softc {
@@ -56,11 +66,12 @@ apple_a5_sdhc_wait_state(struct apple_a5_sdhc_softc *sc, uint32_t mask)
 {
 	int i;
 
+	/* sdmmc_delay() takes microseconds; 1000 of them is one second. */
 	for (i = 0; i < 1000; i++) {
 		if ((bus_space_read_4(sc->sc_bst, sc->sc_bsh,
 		    SDHC_PRESENT_STATE) & mask) == 0)
 			return 0;
-		sdmmc_delay(10);
+		sdmmc_delay(1000);
 	}
 
 	return ETIMEDOUT;
@@ -105,7 +116,7 @@ apple_a5_sdhc_read4(struct apple_a5_sdhc_softc *sc, uint32_t addr,
 		    SDHC_NINTR_STATUS);
 		if ((status & SDHC_COMMAND_COMPLETE) != 0)
 			break;
-		sdmmc_delay(10);
+		sdmmc_delay(100);
 	}
 	if (i == 1000)
 		return ETIMEDOUT;
@@ -115,7 +126,7 @@ apple_a5_sdhc_read4(struct apple_a5_sdhc_softc *sc, uint32_t addr,
 		    SDHC_NINTR_STATUS);
 		if ((status & SDHC_BUFFER_READ_READY) != 0)
 			break;
-		sdmmc_delay(10);
+		sdmmc_delay(100);
 	}
 	if (i == 1000)
 		return ETIMEDOUT;
@@ -127,7 +138,7 @@ apple_a5_sdhc_read4(struct apple_a5_sdhc_softc *sc, uint32_t addr,
 		    SDHC_NINTR_STATUS);
 		if ((status & SDHC_TRANSFER_COMPLETE) != 0)
 			break;
-		sdmmc_delay(10);
+		sdmmc_delay(100);
 	}
 	bus_space_write_2(sc->sc_bst, sc->sc_bsh, SDHC_NINTR_STATUS, 0xffff);
 	bus_space_write_2(sc->sc_bst, sc->sc_bsh, SDHC_EINTR_STATUS, 0xffff);
@@ -161,6 +172,91 @@ apple_a5_sdhc_data_reset(struct sdhc_softc *base)
 	if (error != 0 && sc->sc_realign_errors++ == 0)
 		aprint_error_dev(sc->sc_base.sc_dev,
 		    "data-buffer realign failed (%d)\n", error);
+}
+
+/*
+ * Bounded card-presence probe: power the bus, clock it at the
+ * identification frequency and ask CMD5.  Returns true only when the
+ * card answered inside A5_SDIO_PROBE_MS.
+ */
+static bool
+apple_a5_sdhc_card_probe(struct apple_a5_sdhc_softc *sc)
+{
+	uint16_t clk, status, eintr;
+	uint32_t resp;
+	u_int div, i;
+	bool present;
+
+	/* 3.3 V onto the bus.  sdhc(4) resets this host again anyway. */
+	bus_space_write_1(sc->sc_bst, sc->sc_bsh, SDHC_POWER_CTL,
+	    SDHC_BUS_POWER | (SDHC_VOLTAGE_3_3V << SDHC_VOLTAGE_SHIFT));
+	sdmmc_delay(1000);
+	if (!(bus_space_read_1(sc->sc_bst, sc->sc_bsh, SDHC_POWER_CTL) &
+	    SDHC_BUS_POWER))
+		return false;
+
+	/*
+	 * Identification clock: base / (2 * divisor).  SDCLK stays off
+	 * until the internal clock reports stable.
+	 */
+	div = (A5_SDIO_CLKBASE_KHZ * 1000) / (2 * A5_SDIO_INIT_CLK_KHZ);
+	if (div == 0 || div > SDHC_SDCLK_DIV_MASK)
+		div = SDHC_SDCLK_DIV_MASK;
+	clk = (uint16_t)((div << SDHC_SDCLK_DIV_SHIFT) |
+	    SDHC_INTCLK_ENABLE);
+
+	bus_space_write_2(sc->sc_bst, sc->sc_bsh, SDHC_CLOCK_CTL, clk);
+	for (i = 0; i < 100; i++) {
+		if (bus_space_read_2(sc->sc_bst, sc->sc_bsh,
+		    SDHC_CLOCK_CTL) & SDHC_INTCLK_STABLE)
+			break;
+		sdmmc_delay(1000);
+	}
+	if (i == 100) {
+		present = false;
+		goto out;
+	}
+
+	bus_space_write_2(sc->sc_bst, sc->sc_bsh, SDHC_CLOCK_CTL,
+	    clk | SDHC_SDCLK_ENABLE);
+	sdmmc_delay(2000);
+
+	bus_space_write_2(sc->sc_bst, sc->sc_bsh, SDHC_NINTR_STATUS, 0xffff);
+	bus_space_write_2(sc->sc_bst, sc->sc_bsh, SDHC_EINTR_STATUS, 0xffff);
+	bus_space_write_4(sc->sc_bst, sc->sc_bsh, SDHC_ARGUMENT, 0);
+	/* R4 carries no CRC, so only the response length is selected. */
+	bus_space_write_2(sc->sc_bst, sc->sc_bsh, SDHC_COMMAND,
+	    (A5_SDIO_CMD5 << SDHC_COMMAND_INDEX_SHIFT) | SDHC_RESP_LEN_48);
+
+	present = false;
+	for (i = 0; i < A5_SDIO_PROBE_MS * 10; i++) {
+		status = bus_space_read_2(sc->sc_bst, sc->sc_bsh,
+		    SDHC_NINTR_STATUS);
+		if (status & SDHC_COMMAND_COMPLETE) {
+			present = true;
+			break;
+		}
+		eintr = bus_space_read_2(sc->sc_bst, sc->sc_bsh,
+		    SDHC_EINTR_STATUS);
+		if (eintr & SDHC_CMD_TIMEOUT_ERROR)
+			break;
+		sdmmc_delay(100);
+	}
+
+	if (present) {
+		resp = bus_space_read_4(sc->sc_bst, sc->sc_bsh,
+		    SDHC_RESPONSE);
+		aprint_verbose_dev(sc->sc_base.sc_dev,
+		    "CMD5 answered, OCR %#x\n", resp);
+	}
+
+out:
+	bus_space_write_2(sc->sc_bst, sc->sc_bsh, SDHC_NINTR_STATUS, 0xffff);
+	bus_space_write_2(sc->sc_bst, sc->sc_bsh, SDHC_EINTR_STATUS, 0xffff);
+	bus_space_write_2(sc->sc_bst, sc->sc_bsh, SDHC_CLOCK_CTL, 0);
+	bus_space_write_1(sc->sc_bst, sc->sc_bsh, SDHC_POWER_CTL, 0);
+
+	return present;
 }
 
 static int
@@ -227,6 +323,25 @@ apple_a5_sdhc_attach(device_t parent, device_t self, void *aux)
 
 	aprint_naive("\n");
 	aprint_normal(": Apple A5 SDHCI (SDIO)\n");
+
+	/*
+	 * An absent or unclocked block reads back all ones; there is no
+	 * point in resetting it, and attaching would wedge boot behind a
+	 * probe that can only time out.
+	 */
+	if (bus_space_read_2(sc->sc_bst, sc->sc_bsh,
+	    SDHC_HOST_CTL_VERSION) == 0xffff) {
+		aprint_error_dev(self, "no controller at %#lx; not attaching\n",
+		    (unsigned long)addr);
+		return;
+	}
+
+	/* Never attach a bus whose card cannot answer; see above. */
+	if (!apple_a5_sdhc_card_probe(sc)) {
+		aprint_normal_dev(self,
+		    "no card answered CMD5; leaving the bus idle\n");
+		return;
+	}
 
 	if (sdhc_host_found(&sc->sc_base, sc->sc_bst, sc->sc_bsh,
 	    sc->sc_bsz) != 0) {

@@ -1,5 +1,40 @@
 # Release Notes
 
+## v26.11.29.2124 — A5 SDIO attach no longer wedges boot
+
+**Date:** 2026-11-29
+**Status:** both bail-out paths verified in `qemu-system-arm`; the
+card-present path is still hardware-only.
+
+`apple_a5_sdhc` handed the block at `0x30000000` straight to `sdhc(4)`.
+There is no card-detect pin, and `sdmmc(4)` keeps `config_pending` raised
+until its probe of the card completes; `mountroot` waits for that with no
+timeout.  A block that reads all ones, or a chip that never answers, therefore
+stopped boot dead: the console ended at `exuart0: interrupting on irq 21` and
+the PC sat in `armv7_cpu_sleep`, with each command timing out after three
+seconds and nothing printed to explain it.
+
+The driver now probes the block and the card before attaching.  An all-ones
+`SDHC_HOST_CTL_VERSION` means the block is absent or unclocked, so it reports
+that and leaves the bus alone.  Otherwise it puts 3.3 V on the bus, clocks it
+at 400 kHz, and asks CMD5 for the SDIO OCR with a 200 ms bound; only a
+response hands the host to `sdhc(4)`.  `sdmmc_delay()` takes microseconds, so
+the old 10 µs waits in the DAT-reset realignment were 100× too short; they are
+now 100 µs, and the state wait is 1 ms.
+
+`tools/build-a5-ramdisk.sh` also carries the fixes the first full build
+needed: the duplicate `dev/sdmmc/files.sdmmc` include is removed instead of
+added, `applea5udc` attaches `with apple_a5_udc` so the config and the
+`cfattach` agree, `pseudo-device loop` is present, `../compile/APPLE_A5` is
+created before `nbconfig`, and `nbmake MAKEOBJDIR=.` keeps the kernel build
+in the config directory instead of `/usr/obj`.
+
+With the production K94AP DTS the emulator now prints `sdhc0: no controller
+at 0x30000000; not attaching` and still reaches `root on md0a` and the `# `
+prompt; with the SDIO block mapped but silent it prints `sdhc0: no card
+answered CMD5; leaving the bus idle` and also reaches the prompt.  The
+card-present path (`CMD5 answered`, then `sdhc_host_found`) has not run.
+
 ## v26.11.29.1204 — A5 network paths: SDIO/BCM4329 and DWC2 CDC-ECM
 
 **Date:** 2026-11-29

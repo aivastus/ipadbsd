@@ -130,7 +130,7 @@ if [ "$SKIP_KERNEL" -eq 0 ]; then
 		if ! grep -q 'apple_a5_udc.c' files.apple_a5_boot; then
 			printf '%s\n' '' '# Apple A5 DWC2 device-mode CDC-ECM' \
 			    'device applea5udc: ether, ifnet' \
-			    'attach applea5udc at fdt' \
+			    'attach applea5udc at fdt with apple_a5_udc' \
 			    'file arch/arm/apple/apple_a5_udc.c applea5udc' \
 			    >> files.apple_a5_boot
 		fi
@@ -147,13 +147,26 @@ if [ "$SKIP_KERNEL" -eq 0 ]; then
 		if ! grep -q '^pseudo-device[[:space:]]*bpfilter' APPLE_A5; then
 			printf '%s\n' 'pseudo-device bpfilter' >> APPLE_A5
 		fi
-		if ! grep -q 'dev/sdmmc/files.sdmmc' files.apple_a5_boot; then
-			printf '%s\n' 'include "dev/sdmmc/files.sdmmc"' \
-			    >> files.apple_a5_boot
+		# dev/sdmmc/files.sdmmc already comes in through files.evbarm, so an
+		# include here makes config(8) report every sdmmc symbol twice.
+		sed -i -e '/^include "dev\/sdmmc\/files\.sdmmc"$/d' \
+			-e '/^include dev\/sdmmc\/files\.sdmmc$/d' files.apple_a5_boot
+		# The config name and the driver's cfattach must agree, or ioconf
+		# references applea5udc_ca while the driver exports apple_a5_udc_ca.
+		sed -i 's|^attach applea5udc at fdt$|attach applea5udc at fdt with apple_a5_udc|' \
+			files.apple_a5_boot
+		if ! grep -q '^pseudo-device[[:space:]]*loop' APPLE_A5; then
+			printf '%s\n' 'pseudo-device loop' >> APPLE_A5
 		fi
+		# config(8) writes into ../compile/APPLE_A5 but will not create it.
+		mkdir -p ../compile/APPLE_A5 &&
 		$TOOLDIR/bin/nbconfig APPLE_A5 &&
 		cd ../compile/APPLE_A5 &&
-		$TOOLDIR/bin/nbmake-evbarm -j$JOBS"
+		# The nbmake-evbarm wrapper sets MAKEOBJDIR in MAKEFLAGS, which moves
+		# .OBJDIR to /usr/obj; a kernel build must stay in the config dir or
+		# the Makefile's relative -I flags point at the wrong tree.
+		$TOOLDIR/bin/nbmake-evbarm MAKEOBJDIR=. depend >/dev/null 2>&1 || true
+		$TOOLDIR/bin/nbmake-evbarm MAKEOBJDIR=. -j$JOBS"
 	for cand in "$D13_OBJ/sys/arch/evbarm/compile/APPLE_A5/netbsd" \
 		"$D13_SRC/sys/arch/evbarm/compile/APPLE_A5/netbsd"; do
 		if scp -q "$D13:$cand" "$OUT/netbsd-APPLE_A5" 2>/dev/null; then
