@@ -216,6 +216,28 @@ register reads all ones (so it looks already on) and the charger read times
 out, so nothing is written; only the read paths and the boot continue are
 exercised.
 
+### Observed on hardware, from the Linux side
+
+The tethered iPad 2 was running the Cascadia Linux 6.12 port when these were
+read, so they are evidence about the hardware, not about the NetBSD drivers.
+The board identifies as `iPad2,1` / `apple,k93ap`, not the `K94AP` target.
+
+- `sdhci-apple-s5l 30000000.sdio: SDHC version 0x0002, capabilities
+  0x69a530b0`, then `mmc0: new SDIO card at address 0001` and the BCM4329
+  answering at `0x18000000`; `data buffer one word late after an error:
+  realigned (1)` shows the DAT-reset realignment quirk in use.
+- `clk_summary` lists `sdio-ps` at 24 MHz, enable count 1, consumer
+  `30000000.sdio`, id `gate` -- the same node, rate and `clock-names` this
+  tree uses.
+- `apple-pmu-charger ... charger@3d: 0x3d = 0x02 (100 mA) at probe, VBUS on,
+  armed`, which is the iBEC default the platform glue now raises.  The
+  driver had already taken the limit to 1000 mA, and the battery still read
+  `Discharging` with `online` 0, so even that is not enough on this port.
+
+The NetBSD gate and charger writes have still not run: no 30-pin UART
+breakout is attached, no NetBSD boot chain is staged on the device, and the
+NetBSD UDC driver offers no serial console over USB.
+
 ## Reset and watchdog
 
 The A5 DTB's `timer@f103020` node (`apple,s5l8940x-wdt-timer`) is claimed by

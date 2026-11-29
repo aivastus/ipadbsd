@@ -1,5 +1,31 @@
 # Release Notes
 
+## v26.11.29.2137 — SDIO gate and charger observed on the iPad (Linux side)
+
+**Date:** 2026-11-29
+**Status:** observation only; the device was running Linux, not NetBSD.
+
+The tethered iPad 2 was up under the Cascadia Linux 6.12 port, so its clock
+framework, SDIO driver and PMU driver could be read directly.  The board
+identifies as `iPad2,1` (`apple,k93ap`), not the `K94AP` target, but the SoC
+and both blocks are the same.
+
+- `sdhci-apple-s5l 30000000.sdio: SDHC version 0x0002, capabilities
+  0x69a530b0`, then `mmc0: new SDIO card at address 0001` and the BCM4329
+  answering at `0x18000000`; `data buffer one word late after an error:
+  realigned (1)` shows the DAT-reset realignment quirk in use.
+- `clk_summary` lists `sdio-ps` at 24 MHz, enable count 1, consumer
+  `30000000.sdio`, id `gate` -- the node, rate and `clock-names` the NetBSD
+  tree now uses.
+- `apple-pmu-charger ... charger@3d: 0x3d = 0x02 (100 mA) at probe, VBUS on,
+  armed`, the iBEC default the platform glue now raises.  The driver had
+  taken the limit to 1000 mA and the battery still read `Discharging` with
+  `online` 0, so 500 mA will not stop the drain on a host port either.
+
+No NetBSD dmesg lines exist for this yet: the 30-pin UART breakout is not
+attached, no NetBSD boot chain is staged on the device, and the NetBSD UDC
+driver offers no serial console over USB.
+
 ## v26.11.29.2128 — SDIO clock gate, PMU charger arming, hand-off check
 
 **Date:** 2026-11-29
