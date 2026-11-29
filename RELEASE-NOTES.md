@@ -1,5 +1,25 @@
 # Release Notes
 
+## v26.11.29.1031 — Prefer the A5 PMU RTC with a synthetic fallback
+
+**Date:** 2026-11-29
+**Status:** PMU code compiles and the fallback boots in `qemu-system-arm`;
+still not run on the iPad.
+
+The platform glue now maps I2C0 at `0x33200000` and reads the Dialog D1946's
+seconds counter at register `0x5d` from the boot path. Because the counter's
+byte order and epoch are not documented, the four plausible interpretations
+are compared with the payload's `netbsd,boottime`; only one within ten years
+is accepted. A failed, timed-out or implausible read falls back to the
+synthetic TODR, so a dead battery cannot put the date decades out.
+
+QEMU models neither the A5 I2C controller nor the D1946. Kernel `#4` boots to
+the ramdisk shell with no entropy, TOD, filesystem-time or date-check warning,
+which exercises the fallback only; the real PMU read, its byte order and its
+epoch remain unverified until the iPad is attached. The DTB is still K93AP.
+
+Details: [A5 boot payload](docs/netbsd-a5-boot-payload.md).
+
 ## v26.11.29.0918 — Job control, ramdisk utilities and a quiet boot
 
 **Date:** 2026-11-29

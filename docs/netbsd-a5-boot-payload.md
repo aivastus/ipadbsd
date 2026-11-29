@@ -165,17 +165,25 @@ for the debug build, PASS), and the shell no longer prints
 `can't access tty; job control turned off`: the session, controlling tty and
 `/dev/tty` alias are now in place. The final C init drops the `child:` line.
 
-## Boot warnings
+## Entropy and the TOD clock
 
-The earlier log also carried `WARNING: system needs entropy for security`,
+The earlier log carried `WARNING: system needs entropy for security`,
 `WARNING: no TOD clock present`, `WARNING: using filesystem time` and
-`WARNING: CHECK AND RESET THE DATE!`. The A5 has no battery-backed TOD clock,
-so `tools/make-a5-payload.py` now adds two properties to `/chosen`:
-`rng-seed` (32 random bytes) and `netbsd,boottime` (a 64-bit Unix time). The
-platform glue (`tools/apple_a5_platform.c`) seeds the kernel RNG with
-`rnd_add_data()` and attaches a synthetic TODR whose time is the epoch plus
-`getnanouptime()`; the clock therefore advances with the kernel tick. The
-same payload boots with none of those four warnings.
+`WARNING: CHECK AND RESET THE DATE!`. The payload adds two properties to
+`/chosen`: `rng-seed` (32 random bytes) and `netbsd,boottime` (a 64-bit Unix
+time). The platform glue (`tools/apple_a5_platform.c`) seeds the kernel RNG
+with `rnd_add_data()` and prefers the Dialog D1946 PMU's battery-backed
+seconds counter. It maps I2C0 at `0x33200000` in the slot above the console
+UART, reads register `0x5d` with a polled transaction, and accepts the result
+only if one of the plausible byte orders or epochs is within ten years of
+`netbsd,boottime`. The TODR advances that base with `getnanouptime()`.
+
+If the PMU read fails, times out, or returns an implausible value, the code
+falls back to `netbsd,boottime` and advances that with `getnanouptime()`; a
+dead battery therefore cannot put the date decades out. QEMU models neither
+the A5 I2C controller nor the D1946, so the emulator boot exercises the
+fallback path only. No entropy, TOD, filesystem-time or date-check warning
+appears in the QEMU boot.
 
 ## UART and clock attach ordering
 
@@ -200,12 +208,13 @@ fclock0 at simplebus0: 24000000 Hz fixed clock (refclk24mhz)
 exuart0: interrupting on irq 21
 ```
 
-`tools/test-a5-qemu.py --console` captures 2203 bytes to the root prompt
+`tools/test-a5-qemu.py --console` captures 2073 bytes to the root prompt
 (PASS) with kernel SHA-256
-`5f1d8c10f5b7e7734b55d7eec2a385f3b1d723b021ace4e51ddeb4411f014cc5` and
-payload SHA-256
-`476a496dc16ca8b587e8405255225210d6213afc7edfb0bb67ea4e83c97e749e`.
-Still emulator-only, and the DTB is K93AP (`iPad2,1`), not the K94AP target.
+`67e07576eafa476efc265ded98c1f541a0e1ca9406fb8edac90d3131147385a9` and
+trampoline payload SHA-256
+`578144a09463a2eb43d50f42bfcea1a135f3056c17381ac67f5365fbb9a7a248`.
+Still emulator-only, the PMU read itself is not exercised, and the DTB is K93AP
+(`iPad2,1`), not the K94AP target.
 
 ## Verification actually performed
 
@@ -221,8 +230,8 @@ Still emulator-only, and the DTB is K93AP (`iPad2,1`), not the K94AP target.
   `root file system type: ffs`, runs the init, prints the banner and reaches
   the `# ` shell prompt; `tools/test-a5-qemu.py --console` reports PASS.
 - `tools/build-a5-ramdisk.sh --test` completed with status 0 on the rebuilt
-  10 MB image; the kernel step rebuilt the 2,143,036-byte `netbsd` at
-  `/usr/obj/sys/arch/evbarm/compile/APPLE_A5/netbsd`.
+  10 MB image with kernel `#4`; the 2,143,304-byte `netbsd` is at
+  `/usr/src/netbsd/sys/arch/evbarm/compile/APPLE_A5/netbsd` on `d13`.
 - Nothing was loaded, executed, or written to a device.
 
 ## Open risks
@@ -234,7 +243,11 @@ Still emulator-only, and the DTB is K93AP (`iPad2,1`), not the K94AP target.
   buffer early, so the address only has to be valid, readable RAM at entry.
 - The kernel's first bytes assume DRAM at `0x80000000`; the DTB's memory node
   declares `0x80000000 + 0x1f6fc000`, matching the A5.
-- The synthetic TODR is not a real clock: it starts at the payload's
+- The PMU path has never run on hardware. The D1946 register address comes
+  from the A5 I2C driver, but the RTC byte order and epoch are not documented;
+  the sanity check chooses between the plausible combinations using the
+  payload time. QEMU cannot exercise the read, so only the fallback is tested.
+- The synthetic fallback is not a real clock: it starts at the payload's
   build-time timestamp and advances from `getnanouptime()`, so it is wrong
   after a resume and only as good as that timestamp.
 - No SMP, and the AIC/timer code has still never executed on hardware. The

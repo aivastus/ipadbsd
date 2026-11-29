@@ -81,10 +81,9 @@ STRIP=$TOOLDIR/bin/armv7--netbsdelf-eabihf-strip
 
 if [ "$SKIP_KERNEL" -eq 0 ]; then
 	echo "== kernel APPLE_A5 =="
-	# The port's platform glue seeds the entropy pool and installs a synthetic
-	# TODR from /chosen so the kernel does not warn about missing entropy or
-	# clock.  maxusers=64 keeps the first fork from exhausting the default
-	# table.
+	# The port's platform glue seeds the entropy pool from /chosen, prefers the
+	# A5 PMU RTC, and falls back to /chosen's timestamp for a synthetic TODR.
+	# maxusers=64 keeps the first fork from exhausting the default table.
 	scp -q "$ROOT/tools/apple_a5_platform.c" \
 		"$D13:$D13_SRC/sys/arch/arm/apple/apple_a5_platform.c"
 	ssh_d13 "cd $D13_SRC/sys/arch/evbarm/conf &&

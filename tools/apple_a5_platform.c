@@ -30,6 +30,7 @@
 #include <uvm/uvm_extern.h>
 
 #include <machine/bootconfig.h>
+#include <machine/pmap.h>
 
 #include <arm/cpufunc.h>
 
@@ -42,6 +43,41 @@ extern struct bus_space arm_generic_bs_tag;
 
 /* A5 UARTs run from the fixed 24 MHz reference. */
 #define	APPLE_A5_UART_FREQ	24000000
+
+/*
+ * I2C0 and the Dialog D1946 PMU.  iBoot leaves both configured; the PMU's
+ * battery-backed seconds counter is at 0x5d..0x60.  The controller is
+ * mapped in its own 1 MB devmap slot above the console UART.
+ */
+#define	APPLE_A5_I2C_PA		0x33200000
+#define	APPLE_A5_I2C_VA		(KERNEL_IO_VBASE + L1_S_SIZE)
+#define	APPLE_A5_PMU_ADDR	0x3c
+#define	APPLE_A5_PMU_RTC_REG	0x5d
+
+#define	A5_I2C_MTXFIFO		0x00
+#define	A5_I2C_MRXFIFO		0x04
+#define	A5_I2C_RESET		0x10
+#define	A5_I2C_SMSTA		0x14
+#define	A5_I2C_IRQMASK		0x18
+#define	A5_I2C_CTL		0x1c
+#define	A5_I2C_FILTER		0x38
+
+#define	A5_I2C_MTXFIFO_READ	0x00000400
+#define	A5_I2C_MTXFIFO_STOP	0x00000200
+#define	A5_I2C_MTXFIFO_START	0x00000100
+#define	A5_I2C_MRXFIFO_EMPTY	0x00000100
+#define	A5_I2C_SMSTA_XEN	0x08000000
+#define	A5_I2C_SMSTA_ERROR	0x00800040
+#define	A5_I2C_SMSTA_MTN	0x00200000
+#define	A5_I2C_RESET_BIT	0x80000000
+#define	A5_I2C_CTL_ENABLE	0x00000100
+#define	A5_I2C_CTL_BITS		0x00000600
+#define	A5_I2C_FILTER_DFLT	0x00000200
+
+/* 2001-01-01 relative to the Unix epoch, for a counter in Apple time. */
+#define	APPLE_EPOCH_OFFSET	978307200LL
+
+static bool apple_a5_i2c_mapped;
 
 /*
  * The A5 has no architectural timer: the A9 MPCore global timer is not
@@ -65,11 +101,113 @@ apple_a5_platform_init_attach_args(struct fdt_attach_args *faa)
 	faa->faa_dmat = &arm_generic_dma_tag;
 }
 
+static uint32_t
+apple_a5_bswap32(uint32_t v)
+{
+
+	return (v >> 24) | ((v >> 8) & 0xff00) |
+	    ((v << 8) & 0xff0000) | (v << 24);
+}
+
 /*
- * iBoot does not describe a TOD clock for the A5.  Until the PMU RTC
- * driver exists, the payload supplies the build/boot time in /chosen and
- * this todr advances it with the monotonic clock.  It is a stopgap, not
- * a replacement for the battery-backed clock.
+ * Read the D1946's four-byte seconds counter.  This follows iBoot's
+ * combined write-address/read-data sequence: the controller keeps the bus
+ * after the register address and the read continues on a repeated start.
+ */
+static int
+apple_a5_pmu_read(uint32_t *value)
+{
+	const bus_space_handle_t bsh = (bus_space_handle_t)APPLE_A5_I2C_VA;
+	uint32_t v;
+	uint8_t bytes[4];
+	int i, timeout;
+
+	if (!apple_a5_i2c_mapped)
+		return ENXIO;
+
+	bus_space_write_4(&arm_generic_bs_tag, bsh, A5_I2C_CTL,
+	    A5_I2C_CTL_ENABLE | A5_I2C_CTL_BITS | 15);
+	bus_space_write_4(&arm_generic_bs_tag, bsh, A5_I2C_SMSTA,
+	    A5_I2C_SMSTA_XEN | A5_I2C_SMSTA_MTN | A5_I2C_SMSTA_ERROR);
+	bus_space_write_4(&arm_generic_bs_tag, bsh, A5_I2C_IRQMASK, 0);
+	bus_space_write_4(&arm_generic_bs_tag, bsh, A5_I2C_RESET,
+	    A5_I2C_RESET_BIT);
+	apple_a5_platform_delay(10);
+	v = bus_space_read_4(&arm_generic_bs_tag, bsh, A5_I2C_FILTER);
+	bus_space_write_4(&arm_generic_bs_tag, bsh, A5_I2C_FILTER,
+	    v | A5_I2C_FILTER_DFLT);
+
+	bus_space_write_4(&arm_generic_bs_tag, bsh, A5_I2C_MTXFIFO,
+	    A5_I2C_MTXFIFO_START | (APPLE_A5_PMU_ADDR << 1));
+	bus_space_write_4(&arm_generic_bs_tag, bsh, A5_I2C_MTXFIFO,
+	    APPLE_A5_PMU_RTC_REG);
+	bus_space_write_4(&arm_generic_bs_tag, bsh, A5_I2C_MTXFIFO,
+	    A5_I2C_MTXFIFO_START | (APPLE_A5_PMU_ADDR << 1) | 1);
+	bus_space_write_4(&arm_generic_bs_tag, bsh, A5_I2C_MTXFIFO,
+	    A5_I2C_MTXFIFO_READ | A5_I2C_MTXFIFO_STOP | 4);
+
+	for (i = 0; i < 4; i++) {
+		for (timeout = 1000; timeout > 0; timeout--) {
+			v = bus_space_read_4(&arm_generic_bs_tag, bsh,
+			    A5_I2C_MRXFIFO);
+			if ((v & A5_I2C_MRXFIFO_EMPTY) == 0)
+				break;
+			if (bus_space_read_4(&arm_generic_bs_tag, bsh,
+			    A5_I2C_SMSTA) & A5_I2C_SMSTA_MTN)
+				return EIO;
+			apple_a5_platform_delay(10);
+		}
+		if (timeout == 0)
+			return ETIMEDOUT;
+		bytes[i] = v & 0xff;
+	}
+
+	*value = (uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8) |
+	    ((uint32_t)bytes[2] << 16) | ((uint32_t)bytes[3] << 24);
+	return 0;
+}
+
+/*
+ * The counter's byte order and epoch are not documented.  Compare the
+ * plausible interpretations with the payload time and accept only one
+ * within ten years; a dead battery or a failed read then falls back to
+ * the synthetic clock instead of putting the date decades out.
+ */
+static bool
+apple_a5_pmu_time(uint32_t raw, time_t hint, time_t *result)
+{
+	const int64_t swapped = apple_a5_bswap32(raw);
+	const int64_t candidates[4] = {
+		raw, swapped, raw + APPLE_EPOCH_OFFSET,
+		swapped + APPLE_EPOCH_OFFSET
+	};
+	const int64_t limit = 10LL * 365 * 24 * 60 * 60;
+	int64_t best = 0;
+	uint64_t best_delta = UINT64_MAX;
+	int i;
+
+	for (i = 0; i < 4; i++) {
+		int64_t delta = candidates[i] - (int64_t)hint;
+
+		if (delta < 0)
+			delta = -delta;
+		if ((uint64_t)delta < best_delta) {
+			best_delta = delta;
+			best = candidates[i];
+		}
+	}
+	if (best_delta > (uint64_t)limit)
+		return false;
+	if (best <= 0)
+		return false;
+
+	*result = (time_t)best;
+	return true;
+}
+
+/*
+ * Prefer the PMU's battery-backed clock.  The payload timestamp in
+ * /chosen still provides the fallback, and lets us reject a dead RTC.
  */
 static time_t apple_a5_todr_base;
 static struct timespec apple_a5_todr_attach;
@@ -106,6 +244,8 @@ apple_a5_bootinfo(void)
 	const int chosen = OF_finddevice("/chosen");
 	const void *seed;
 	uint64_t boottime;
+	uint32_t rtc;
+	time_t pmutime;
 	int len;
 
 	if (chosen < 0)
@@ -118,7 +258,11 @@ apple_a5_bootinfo(void)
 	if (of_getprop_uint64(chosen, "netbsd,boottime", &boottime) != 0)
 		return;
 
-	apple_a5_todr_base = (time_t)boottime;
+	if (apple_a5_pmu_read(&rtc) == 0 &&
+	    apple_a5_pmu_time(rtc, (time_t)boottime, &pmutime))
+		apple_a5_todr_base = pmutime;
+	else
+		apple_a5_todr_base = (time_t)boottime;
 	getnanouptime(&apple_a5_todr_attach);
 	apple_a5_todr.cookie = NULL;
 	apple_a5_todr.todr_gettime = apple_a5_todr_gettime;
@@ -140,8 +284,9 @@ apple_a5_platform_devmap(void)
 	static const struct pmap_devmap devmap_empty[] = {
 		DEVMAP_ENTRY_END
 	};
-	static struct pmap_devmap devmap_uart[] = {
+	static struct pmap_devmap devmap[] = {
 		DEVMAP_ENTRY(KERNEL_IO_VBASE, 0, PAGE_SIZE),
+		DEVMAP_ENTRY(APPLE_A5_I2C_VA, APPLE_A5_I2C_PA, PAGE_SIZE),
 		DEVMAP_ENTRY_END
 	};
 	bus_addr_t uart_base;
@@ -152,9 +297,10 @@ apple_a5_platform_devmap(void)
 	if (fdtbus_get_reg(phandle, 0, &uart_base, NULL) != 0)
 		return devmap_empty;
 
-	devmap_uart[0].pd_pa = DEVMAP_ALIGN(uart_base);
+	devmap[0].pd_pa = DEVMAP_ALIGN(uart_base);
+	apple_a5_i2c_mapped = true;
 
-	return devmap_uart;
+	return devmap;
 }
 
 static u_int
