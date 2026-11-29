@@ -103,13 +103,14 @@ class Rsp:
 
     def wait(self, timeout):
         """Return the next packet, or None if nothing arrives in time."""
+        previous = self.sock.gettimeout()
         self.sock.settimeout(timeout)
         try:
             first = self._take(1)
         except socket.timeout:
             return None
         finally:
-            self.sock.settimeout(None)
+            self.sock.settimeout(previous)
         self.buf = first + self.buf
         return self._packet()
 
@@ -370,6 +371,7 @@ def main():
         if args.console:
             duration = args.run if args.run else 60.0
             rsp.cmd(f"Z2,{UART_TX:x},4")
+            rsp.sock.settimeout(2.0)
             text = bytearray()
             started = time.monotonic()
             rsp.send_only("c")
@@ -377,7 +379,9 @@ def main():
                 reply = rsp.wait(0.25)
                 if reply is None:
                     rsp.sock.sendall(b"\x03")
-                    reply = rsp._packet()
+                    reply = rsp.wait(0.25)
+                    if reply is None:
+                        continue
                 if "watch" in reply:
                     # The watchpoint traps before the store executes.  Step over
                     # it with the watchpoint off, then read what landed.
@@ -385,8 +389,13 @@ def main():
                     rsp.cmd("s")
                     word = struct.unpack("<I", rsp.read(UART_TX, 4))[0]
                     text.append(word & 0xFF)
+                    sys.stdout.write(chr(word & 0xFF))
+                    sys.stdout.flush()
                     rsp.cmd(f"Z2,{UART_TX:x},4")
-                    if len(text) >= 8192 or b"root device (default md0a):" in text:
+                    if (len(text) >= 8192
+                            or b"root device (default md0a):" in text
+                            or b"root file system type: ffs" in text
+                            or b"ramdisk: root mounted" in text):
                         break
                     rsp.send_only("c")
                 else:

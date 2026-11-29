@@ -94,22 +94,54 @@ The Linux route this would ride on: jailbroken iOS, `kloader` starts a
 signature-patched `iBEC` whose OTA/`upgrade` path reads a kernel, an optional
 ramdisk and a device tree from iOS's System partition, then starts the kernel
 with the ARM boot registers. For NetBSD the same three slots would hold
-`netbsd-a5.bin`, no ramdisk, and `ipad2.dtb`, with the kernel destination and
-entry set to `0x80000040`.
+`netbsd-a5.bin`, the FFS ramdisk image, and `ipad2.dtb`, with the kernel
+destination and entry set to `0x80000040`.
 
 Every part of that after "the files are produced" is untested here: the staging
 loader's address handling, whether it relocates or copies, how it passes `r2`,
 and whether `iBEC` leaves the AIC and UART in the state NetBSD expects. None of
 it has been run on the iPad.
 
-## No root filesystem yet
+## Ramdisk root
 
-`APPLE_A5` sets `MEMORY_DISK_IS_ROOT` and `root on md0a`, but the build has no
-embedded `md` image and this payload carries no initrd. The kernel should
-therefore reach console, AIC and timer initialisation and then fail at root
-mount. That is still the useful stage: it would prove FDT parsing, the console
-and the clock. A bootable userland needs a ramdisk added to the payload (and an
-`initrd` address in `/chosen`, or an embedded image), which is a separate step.
+`APPLE_A5` sets `MEMORY_DISK_IS_ROOT`, and the kernel's FDT path already reads
+`linux,initrd-start`/`linux,initrd-end` from `/chosen` and hands the range to
+`md_root_setconf()`. The payload builder embeds an FFS image and patches the
+DTB:
+
+```sh
+python3 tools/make-a5-payload.py --kernel netbsd-APPLE_A5 --dtb ipad2.dtb \
+  --trampoline a5-trampoline.bin --initrd ramdisk-a5.img \
+  --initrd-addr 0x80500000 --dtb-out ipad2-initrd.dtb \
+  --out netbsd-a5-trampoline-ramdisk.bin
+```
+
+The default initrd address is `0x80500000`, above the trampoline scratch at
+`0x80400000` and below the DTB at `0x81000000`; an 8 MB image ends at
+`0x80d00000`. `--dtb-out` decompiles the DTB with `dtc`, adds the two 32-bit
+properties to `/chosen`, and compiles it back (`dtc` is required).
+
+The image is built with `nbmakefs -t ffs -s 8m -o bsize=4096,fsize=512,version=1`
+and contains `/sbin/init` plus `/dev/console` (`c 0 0`) and `/dev/null`
+(`c 2 2`). The init is a static ARM binary linked at `0x10000`. NetBSD's
+`exec_elf()` requires a NetBSD-branded binary, so the init carries a
+`.note.netbsd.ident` note (`namesz 7`, `descsz 4`, type 1) in a `PT_NOTE`
+segment, is linked with a 4 KB `max-page-size`, and has `EI_OSABI =
+ELFOSABI_NETBSD` with the EABI5 `e_flags`; without the note the kernel returns
+`ENOEXEC`.
+
+In QEMU the kernel reports:
+
+```text
+root on md0a dumps on md0b
+root file system type: ffs
+```
+
+and `exec /sbin/init` succeeds. The init's banner is not yet visible: its
+`write(2)` to `/dev/console` returns `ENOSYS` in this minimal kernel, so the
+console tty open/write path is the next fix. The root mount itself is verified
+by `tools/test-a5-qemu.py --console`, which now passes on
+`root file system type: ffs`.
 
 ## UART and clock attach ordering
 
@@ -151,6 +183,8 @@ Still emulator-only, and the DTB is K93AP (`iPad2,1`), not the K94AP target.
 - The image contains both segments at the offsets the manifest records, and the
   manifest's DTB address lies above the image and below the framebuffer
   (`0x9f6fc000`).
+- The initrd payload boots in QEMU to `root on md0a` and
+  `root file system type: ffs`, and `exec /sbin/init` succeeds.
 - Nothing was loaded, executed, or written to a device.
 
 ## Open risks
@@ -162,8 +196,9 @@ Still emulator-only, and the DTB is K93AP (`iPad2,1`), not the K94AP target.
   buffer early, so the address only has to be valid, readable RAM at entry.
 - The kernel's first bytes assume DRAM at `0x80000000`; the DTB's memory node
   declares `0x80000000 + 0x1f6fc000`, matching the A5.
-- No TODR, no SMP, no root filesystem, and the AIC/timer code has still never
-  executed on hardware.
+- No TODR, no SMP, and the AIC/timer code has still never executed on
+  hardware. The ramdisk root is verified only in QEMU; the init's console
+  output still returns ENOSYS.
 
 ## The trampoline layout
 
@@ -183,6 +218,7 @@ Layout of the composite payload, loaded at `0x80008000`:
 | `0x000` | `0x80008000` | stage 1 (runs here) |
 | `0x0fe0` | `0x80008fe0` | parameters: magic `A5TR`, source, destination, length |
 | `0x1000` | `0x80009000` | kernel image (staged, not yet at its final address) |
+| `0x4f8000` | `0x80500000` | optional FFS initrd (`--initrd`) |
 
 Stage 1 saves `r2` (the DTB), copies stage 2 to scratch RAM at `0x80400000`
 and branches there. Stage 2 reads the parameter block, keeps the entry address

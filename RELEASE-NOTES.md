@@ -1,5 +1,25 @@
 # Release Notes
 
+## v26.11.29.0155 — A5 payload embeds an FFS ramdisk root
+
+**Date:** 2026-11-29
+**Status:** root mount and init exec verified in `qemu-system-arm`; still not
+run on the iPad.
+
+`tools/make-a5-payload.py --initrd` embeds an FFS image at `0x80500000`, and
+`--dtb-out` writes a copy of the DTB with `/chosen/linux,initrd-start` and
+`linux,initrd-end`. `APPLE_A5` already selects `MEMORY_DISK_DYNAMIC` and
+`MEMORY_DISK_IS_ROOT`, so the kernel builds `md0a` from the initrd.
+
+The trampoline payload now boots to `root on md0a dumps on md0b` and
+`root file system type: ffs`, and executes the minimal static `/sbin/init`
+from the image. The init is a NetBSD-branded ELF (`.note.netbsd.ident`,
+`EI_OSABI=2`, EABI5 flags) linked at `0x10000`. Its console banner is not yet
+emitted: the minimal kernel's `/dev/console` tty write returns `ENOSYS`, which
+is the next fix. `tools/test-a5-qemu.py --console` passes on the root mount.
+
+Details: [A5 boot payload](docs/netbsd-a5-boot-payload.md).
+
 ## v26.11.29.0053 — A5 UART attaches and takes interrupts
 
 **Date:** 2026-11-29

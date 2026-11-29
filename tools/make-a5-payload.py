@@ -17,12 +17,17 @@ import argparse
 import hashlib
 import json
 import pathlib
+import re
+import shutil
 import struct
+import subprocess
 import sys
+import tempfile
 
 PT_LOAD = 1
 A5_DRAM_BASE = 0x80000000
 A5_DTB_DEFAULT = 0x81000000
+A5_INITRD_DEFAULT = 0x80500000
 TRAMP_LOAD = 0x80008000
 TRAMP_SCRATCH = 0x80400000
 TRAMP_PARAMS = 0x80008FE0
@@ -63,10 +68,59 @@ def parse_kernel(data):
     return entry, segments
 
 
+def patch_initrd_dtb(src, dst, start, end):
+    """Add the initrd range to /chosen, compiling through dtc.
+
+    The flat image has no room for new properties, so decompile to DTS,
+    insert the two 32-bit properties into /chosen and compile back.
+    """
+    dtc = shutil.which("dtc")
+    if dtc is None:
+        die("dtc is required for --dtb-out; install device-tree-compiler")
+    with tempfile.TemporaryDirectory() as tmp:
+        dts = pathlib.Path(tmp) / "payload.dts"
+        subprocess.run(
+            [dtc, "-q", "-I", "dtb", "-O", "dts", "-o", str(dts), str(src)],
+            check=True,
+        )
+        text = dts.read_text()
+        match = re.search(r"\n([ \t]*)chosen\s*\{", text)
+        if match is None:
+            die("DTB has no /chosen node")
+        depth = 0
+        close = -1
+        for index in range(match.end() - 1, len(text)):
+            if text[index] == "{":
+                depth += 1
+            elif text[index] == "}":
+                depth -= 1
+                if depth == 0:
+                    close = index
+                    break
+        if close < 0:
+            die("unterminated /chosen node")
+        indent = match.group(1) + "\t"
+        props = (
+            f"\n{indent}linux,initrd-start = <0x{start:x}>;"
+            f"\n{indent}linux,initrd-end = <0x{end:x}>;"
+        )
+        dts.write_text(text[:close] + props + text[close:])
+        subprocess.run(
+            [dtc, "-q", "-I", "dts", "-O", "dtb", "-o", str(dst), str(dts)],
+            check=True,
+        )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--kernel", required=True)
     parser.add_argument("--dtb")
+    parser.add_argument("--initrd", help="FFS image to embed as the memory-disk root")
+    parser.add_argument("--initrd-addr", type=lambda v: int(v, 0),
+                        default=A5_INITRD_DEFAULT,
+                        help="load address for --initrd (default 0x80500000)")
+    parser.add_argument("--dtb-out",
+                        help="write a copy of --dtb with /chosen initrd properties")
     parser.add_argument("--trampoline", help="assembled stub for the 0x80008000 loader")
     parser.add_argument("--dram-base", type=lambda v: int(v, 0), default=A5_DRAM_BASE)
     parser.add_argument("--dtb-addr", type=lambda v: int(v, 0), default=A5_DTB_DEFAULT)
@@ -110,6 +164,19 @@ def main():
         payload_load = load_address
         layout = "plain"
 
+    initrd = None
+    initrd_end = None
+    if args.initrd:
+        if not 0 < args.initrd_addr:
+            die("--initrd-addr must be positive")
+        initrd = pathlib.Path(args.initrd).read_bytes()
+        initrd_end = args.initrd_addr + len(initrd)
+        if args.initrd_addr < payload_load + len(payload):
+            die("initrd address overlaps the payload")
+        offset = args.initrd_addr - payload_load
+        payload += b"\0" * (offset - len(payload))
+        payload += initrd
+
     dtb = None
     if args.dtb:
         dtb = pathlib.Path(args.dtb).read_bytes()
@@ -117,6 +184,14 @@ def main():
             die("DTB does not start with the FDT magic")
         if args.dtb_addr < payload_load + len(payload):
             die("DTB address overlaps the payload")
+        if initrd_end is not None and initrd_end > args.dtb_addr:
+            die("initrd overlaps the DTB")
+    if args.dtb_out:
+        if dtb is None:
+            die("--dtb-out requires --dtb")
+        if initrd_end is None:
+            die("--dtb-out requires --initrd")
+        patch_initrd_dtb(args.dtb, args.dtb_out, args.initrd_addr, initrd_end)
 
     out = pathlib.Path(args.out)
     out.write_bytes(payload)
@@ -136,6 +211,15 @@ def main():
             "bytes": len(payload),
             "load_address": payload_load,
             "sha256": sha256(bytes(payload)),
+        },
+        "initrd": None
+        if initrd is None
+        else {
+            "source": pathlib.Path(args.initrd).name,
+            "load_address": args.initrd_addr,
+            "end_address": initrd_end,
+            "bytes": len(initrd),
+            "sha256": sha256(initrd),
         },
         "trampoline": None
         if not args.trampoline
@@ -165,8 +249,12 @@ def main():
     print(f"payload  {out} ({len(payload)} bytes, sha256 {manifest['payload']['sha256']})")
     print(f"load     {payload_load:#x}  layout {layout}")
     print(f"kernel   {load_address:#x} entry {entry:#x} offset {entry_offset:#x} ({image_size} bytes)")
+    if initrd is not None:
+        print(f"initrd   {args.initrd_addr:#x}-{initrd_end:#x} ({len(initrd)} bytes)")
     if dtb is not None:
         print(f"dtb      {args.dtb_addr:#x} ({len(dtb)} bytes)")
+    if args.dtb_out:
+        print(f"dtb out  {args.dtb_out}")
 
 
 if __name__ == "__main__":
