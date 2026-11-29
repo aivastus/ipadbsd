@@ -39,6 +39,24 @@ main(void)
 				if (fd > 2)
 					(void)close(fd);
 			}
+
+			/*
+			 * Test images carry a script that types a command into the
+			 * console (TIOCSTI) before the shell starts, so the gate can
+			 * exercise a console command without a UART model.  It is
+			 * absent from the normal ramdisk.
+			 */
+			if (access("/etc/wdogtest", X_OK) == 0) {
+				const pid_t tp = fork();
+
+				if (tp == 0) {
+					(void)execl("/bin/sh", "sh",
+					    "/etc/wdogtest", NULL);
+					_exit(1);
+				}
+				if (tp > 0)
+					(void)waitpid(tp, NULL, 0);
+			}
 			(void)execl("/bin/sh", "sh", "-i", NULL);
 			_exit(1);
 		}

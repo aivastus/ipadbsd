@@ -231,8 +231,9 @@ needs no System-partition staging.
 The kernel arms a 120-second watchdog deadline at attach and nothing pets it,
 so a boot that reaches `# ` still resets after two minutes.  That is the
 intended bring-up behaviour: an unattended iPad always comes back.  The
-ramdisk carries `wdogctl(8)` and the `/dev/sysmon` node it opens (char 250,
-minor 1), so at `# ` disarm the timer before the two minutes are up:
+ramdisk carries `wdogctl(8)` and the `/dev/watchdog` node it opens (char 101,
+minor 1; evbarm's `devsw.c` puts sysmon at 101, and `/dev/sysmon` is the same
+node), so at `# ` disarm the timer before the two minutes are up:
 
 ```sh
 wdogctl -d

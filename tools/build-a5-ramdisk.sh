@@ -237,6 +237,9 @@ ssh_d13 "$CC -mfloat-abi=soft -nostdlib -static \
 	-Wl,-z,common-page-size=0x1000 /tmp/a5-ramdisk-init.S -o /tmp/a5-init"
 ssh_d13 "$CC -static -O2 -fno-pie -no-pie --sysroot=$D13_DESTDIR \
 	/tmp/a5-ramdisk-init-real.c -o /tmp/a5-init-real"
+scp -q "$ROOT/tools/a5-console-type.c" "$D13:/tmp/"
+ssh_d13 "$CC -static --sysroot=$D13_DESTDIR \
+	/tmp/a5-console-type.c -o /tmp/a5-console-type"
 
 echo "== ramdisk utilities =="
 scp -q "$ROOT/tools/a5-ramdisk-tools.mk" "$ROOT/tools/a5-ramdisk-tools.list" \
@@ -263,22 +266,43 @@ ssh_d13 "set -eu
 scp -q "$D13:$D13_SRC/ramdisk-tools/ramdisk-tools" "$OUT/ramdisk-tools"
 
 echo "== FFS ramdisk =="
-ssh_d13 "R=/tmp/a5root O=$D13_OBJ SIZE=$SIZE T=$TOOLDIR sh -s" <<'REMOTE'
+ssh_d13 "R=/tmp/a5root O=$D13_OBJ SIZE=$SIZE T=$TOOLDIR RUN_TEST=$RUN_TEST sh -s" <<'REMOTE'
 set -eu
 rm -rf "$R"
 mkdir -p "$R/sbin" "$R/bin" "$R/etc" "$R/dev"
+STRIP="$T/bin/armv7--netbsdelf-eabihf-strip"
 cp /tmp/a5-init "$R/sbin/init"
 cp /tmp/a5-init-real "$R/sbin/init.real"
+"$STRIP" "$R/sbin/init" "$R/sbin/init.real"
+# Static programs carry their symbol tables otherwise; the image has no room
+# for them and nothing in it is debugged.
 for b in sh ls cat echo ps df mkdir rm; do
 	cp "$O/bin/$b/$b" "$R/bin/$b"
+	"$STRIP" "$R/bin/$b"
 done
 cp /tmp/ramdisk-tools "$R/bin/ramdisk-tools"
 for p in dmesg uname date pwd sleep sync mount umount fsck_ffs reboot wdogctl; do
 	ln -s /bin/ramdisk-tools "$R/bin/$p"
 done
-# The watchdog is minor 1 of sysmon; wdogctl opens /dev/sysmon there.
-mknod "$R/dev/sysmon" c 250 1
-chmod 600 "$R/dev/sysmon"
+# The watchdog is minor 1 of sysmon.  wdogctl opens /dev/watchdog (paths.h);
+# /dev/sysmon is the same node under its canonical name.  evbarm's devsw.c
+# puts sysmon at major 101 (majors.std's 250 is not used by this port).
+mknod "$R/dev/watchdog" c 101 1
+mknod "$R/dev/sysmon" c 101 1
+chmod 600 "$R/dev/watchdog" "$R/dev/sysmon"
+if [ "${RUN_TEST:-0}" -eq 1 ]; then
+	cp /tmp/a5-console-type "$R/bin/a5-console-type"
+	"$STRIP" "$R/bin/a5-console-type"
+	chmod 755 "$R/bin/a5-console-type"
+	# The gate has no way to send keystrokes (no A5 UART model in QEMU),
+	# so the test image types the command into the console itself and the
+	# harness looks for the shell's answer.
+	cat > "$R/etc/wdogtest" <<'EOS'
+#!/bin/sh
+/bin/a5-console-type 'wdogctl -d; echo WDOG_DISARM:$?'
+EOS
+	chmod 755 "$R/etc/wdogtest"
+fi
 mknod "$R/dev/console" c 2 0
 mknod "$R/dev/null" c 0 2
 mknod "$R/dev/zero" c 0 3
@@ -336,5 +360,6 @@ if [ "$RUN_TEST" -eq 1 ]; then
 	echo "== qemu test =="
 	python3 "$ROOT/tools/test-a5-qemu.py" \
 		--payload "$OUT/netbsd-a5-trampoline-ramdisk.bin" \
-		--dtb "$OUT/ipad2-initrd.dtb" --console --run 60 --timeout 90
+		--dtb "$OUT/ipad2-initrd.dtb" --console --wdog-check \
+		--run 60 --timeout 90
 fi

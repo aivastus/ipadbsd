@@ -264,9 +264,14 @@ def main():
                         help="patch the DTB's console UART onto a zeroed RAM page")
     parser.add_argument("--console", action="store_true",
                         help="capture console writes with a UART watchpoint (implies --uart)")
+    parser.add_argument("--wdog-check", action="store_true",
+                        help="expect the test image to type 'wdogctl -d' at the "
+                             "console and check its status (implies --console)")
     parser.add_argument("--log", help="keep the emulator log here")
     args = parser.parse_args()
 
+    if args.wdog_check:
+        args.console = True
     if args.console:
         args.uart = True
 
@@ -476,11 +481,22 @@ def main():
                 if len(text) >= 8192:
                     break
                 if marker_end is not None:
+                    if args.wdog_check:
+                        # The test image typed the command before the shell
+                        # started, so wait for the shell's answer; its prompt
+                        # may be drawn first.
+                        # The echoed command also contains the label, so wait
+                        # for the status digit the shell prints after running
+                        # it, not for the label alone.
+                        if b"WDOG_DISARM:0" in bytes(text[marker_end:]):
+                            break
+                        if time.monotonic() - started > duration:
+                            break
                     # The rc marker proves init and /etc/rc ran.  Give the
                     # shell a moment to draw its prompt, then stop.
-                    if prompt in bytes(text[marker_end:]):
+                    elif prompt in bytes(text[marker_end:]):
                         break
-                    if last_byte - started > 5.0:
+                    elif last_byte - started > 5.0:
                         break
                 rsp.send_only("c")
             print(f"console: {len(text)} bytes")
@@ -491,6 +507,12 @@ def main():
                     "console did not reach the /etc/rc marker")
             elif prompt not in bytes(text[marker_end:]):
                 print("note: no shell prompt captured after /etc/rc")
+            if args.wdog_check:
+                if b"WDOG_DISARM:0" not in text:
+                    failure = failure or AssertionError(
+                        "console did not run wdogctl -d; no WDOG_DISARM:0")
+                else:
+                    print("console: wdogctl -d through the shell returned 0")
         if framebuffer is not None:
             addr, size = framebuffer
             sample = min(size, 0x8000)

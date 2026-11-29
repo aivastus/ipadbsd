@@ -1,5 +1,34 @@
 # Release Notes
 
+## v26.11.29.2300 — A console input path, and wdogctl actually runs
+
+**Date:** 2026-11-29
+**Status:** the gate drives `wdogctl -d` through the console and gets
+`WDOG_DISARM:0`; the A5 hardware still has no console cable.
+
+QEMU's `virt` machine has no A5 UART model and the kernel's console tty is
+fed by that UART's interrupt handler, so a harness cannot send keystrokes.
+The emulator's closest equivalent is now in the gate: test images carry
+`/bin/a5-console-type`, which queues a line into the console tty with
+`TIOCSTI`, and `/etc/wdogtest`, which runs before the shell and types
+
+    wdogctl -d; echo WDOG_DISARM:$?
+
+`test-a5-qemu.py --wdog-check` waits for the shell's `WDOG_DISARM:0` rather
+than the prompt (the echoed command contains the label too).  The normal
+ramdisk carries neither file.
+
+That first execution exposed a wrong assumption: the ramdisk created
+`/dev/sysmon` as char 250 from `majors.std`, but evbarm's generated `devsw.c`
+puts sysmon at major **101**.  The image now creates `/dev/watchdog` (the
+path `wdogctl` opens) and `/dev/sysmon` as char 101, minor 1, and the command
+returns 0.  No driver change was needed: sysmon's module init runs for this
+built-in kernel.
+
+Adding the two programs overflowed the 10 MB image, so the ramdisk copies of
+`sh`, `ls`, `cat`, `echo`, `ps`, `df`, `mkdir`, `rm` and both inits are now
+stripped; their symbol tables were most of the difference.
+
 ## v26.11.29.2247 — Disarm the boot deadline from the ramdisk
 
 **Date:** 2026-11-29
@@ -9,11 +38,11 @@ the A5 watchdog is hardware-only.
 The 120-second deadline was armed on purpose but could not be disarmed from
 the ramdisk, so every boot reset after two minutes.  `wdogctl` is now in the
 crunch list, linked into the static `ramdisk-tools`, symlinked into `/bin`,
-and the image creates `/dev/sysmon` as char 250, minor 1, the watchdog's
-sysmon minor.  At `# `, `wdogctl -d` stops the timer and `wdogctl -e -p 120`
+and the image creates `/dev/watchdog` and `/dev/sysmon` as char 101, minor
+1, the sysmon major and watchdog minor.  At `# `, `wdogctl -d` stops the timer and `wdogctl -e -p 120`
 arms it again at the driver's maximum.
 
-The build confirms the symlink, its target and the device node (`250,1`,
+The build confirms the symlink, its target and the device node (`101,1`,
 mode 600) in the staged tree, and the wdogctl RCS string is in the stripped
 binary; the emulator still cannot type at a shell, so the ioctl path is
 checked only by inspection.

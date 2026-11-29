@@ -318,7 +318,8 @@ so sysmon records it as armed while nothing pets it. A boot that has not
 reached a shell by then resets the SoC and returns to iOS; a boot that has can
 disarm it with `wdogctl -d` (or re-arm a different period with
 `wdogctl -e -p N`; the driver caps the period at 120 s).  The ramdisk carries
-`wdogctl(8)` and creates `/dev/sysmon` as char 250, minor 1.
+`wdogctl(8)` and creates `/dev/watchdog` (and `/dev/sysmon`) as char 101,
+minor 1, the sysmon major evbarm's generated `devsw.c` assigns.
 The deadline covers hangs with interrupts off, which a kernel callout would
 not. `apple_a5_platform_reset()` arms the same counter for a one-second reset
 and waits, so the ramdisk's `reboot` command now has a hardware path instead of
