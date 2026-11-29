@@ -16,6 +16,7 @@ trampoline; no Apple code is involved.
 import argparse
 import hashlib
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -23,6 +24,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 
 PT_LOAD = 1
 A5_DRAM_BASE = 0x80000000
@@ -100,9 +102,14 @@ def patch_initrd_dtb(src, dst, start, end):
         if close < 0:
             die("unterminated /chosen node")
         indent = match.group(1) + "\t"
+        boottime = int(time.time())
+        seed = os.urandom(32)
+        seed_text = " ".join(f"{byte:02x}" for byte in seed)
         props = (
             f"\n{indent}linux,initrd-start = <0x{start:x}>;"
             f"\n{indent}linux,initrd-end = <0x{end:x}>;"
+            f"\n{indent}netbsd,boottime = <0x{boottime >> 32:x} 0x{boottime & 0xffffffff:x}>;"
+            f"\n{indent}rng-seed = [{seed_text}];"
         )
         dts.write_text(text[:close] + props + text[close:])
         subprocess.run(

@@ -112,49 +112,70 @@ it has been run on the iPad.
 tools/build-a5-ramdisk.sh --dtb ipad2.dtb --test
 ```
 
-It builds the `APPLE_A5` kernel, the static userland, the minimal init and a
-10 MB FFS image on the `d13` builder, then calls `make-a5-payload.py` locally.
-`--skip-kernel` reuses `OUT/netbsd-APPLE_A5`.
+It builds the `APPLE_A5` kernel, the static userland, both init stages and the
+crunched utilities, then packs a 10 MB FFS image on the `d13` builder and
+calls `make-a5-payload.py` locally. `--skip-kernel` reuses
+`OUT/netbsd-APPLE_A5`. The image is built with `-f 512` free inodes; the
+default inode count is too small once `/sbin/init.real` and
+`/bin/ramdisk-tools` are added.
 
-The image contains `/sbin/init`, `sh`, `ls`, `cat`, `echo`, `ps`, `df`,
-`mkdir` and `rm`, all statically linked (`MKPIE=no LDSTATIC=-static`). The
-dynamic loader hangs after mapping libc, so nothing in the image has a
-`NEEDED` entry or a `PT_INTERP`. Sizes are about 1.1 MB for a stock init and
-1.5 MB for `sh`, 8.3 MB in total; the 10 MB image ends at `0x80f00000`, below
-the DTB at `0x81000000`.
+The image contains `/sbin/init` (the assembly wrapper), `/sbin/init.real` (the
+C init), `sh`, `ls`, `cat`, `echo`, `ps`, `df`, `mkdir`, `rm`, and
+`/bin/ramdisk-tools`, a crunched binary whose applets are `dmesg`, `uname`,
+`date`, `pwd`, `sleep`, `sync`, `mount`, `umount`, `fsck_ffs` and `reboot`
+(symlinked into `/bin`). Everything is static (`MKPIE=no LDSTATIC=-static`);
+the dynamic loader hangs after mapping libc. The staged tree is about 9.4 MB,
+within the 10 MB image, which ends at `0x80f00000`, below the DTB at
+`0x81000000`.
 
 `/dev/console` is `c 2 0`, not `c 0 0`: this kernel registers `cons` at cdevsw
 major 2 (`mem` 0, `ctty` 1). Opening major 0 returned a device whose `d_write`
-discarded the data. `/dev/null` is `c 0 2`, `/dev/zero` `c 0 3` and `/dev/tty`
-`c 1 0`.
+discarded the data. `/dev/null` is `c 0 2`, `/dev/zero` `c 0 3`; `/dev/tty`
+is also `c 2 0`, the ctty alias, not the old major-1 node.
 
-The init (`tools/a5-ramdisk-init.S`) is a 5 KB static binary linked at
-`0x10000`. It opens `/dev/console` three times, so fds 0-2 are the console,
-writes `ramdisk: root mounted, init running`, and `execve`s `/bin/sh` with
-`-i`. It uses NetBSD/arm's SWI-immediate syscall ABI (`svc #0xa00000 | SYS_*`);
-the Linux `r7` convention returned `ENOSYS`. Like the earlier init it carries a
-`.note.netbsd.ident` note (`namesz 7`, `descsz 4`, type 1) in a `PT_NOTE`
-segment and is linked with a 4 KB `max-page-size`.
+The two init stages exist because the kernel starts PID 1 with an empty
+descriptor table and a static libc process cannot be the first exec target
+here (it stalls before `main`). `tools/a5-ramdisk-init.S` is the 5 KB wrapper
+linked at `0x10000`: it opens `/dev/console` three times, writes
+`ramdisk: root mounted, init running`, and `execve`s `/sbin/init.real`.
+`tools/a5-ramdisk-init-real.c` then forks a child (PID 1 cannot `setsid()`
+itself, being a process-group leader); the child calls `setsid()`,
+`TIOCSCTTY`, reopens the console, `dup2`s it onto fds 0-2 and `exec`s
+`/bin/sh -i`; the parent waits and starts another shell if it exits. Both
+binaries carry the NetBSD-branded ELF note and use the SWI-immediate syscall
+ABI.
 
-The stock NetBSD `/sbin/init` is not in this image yet: under this kernel it
-idles at a `namei` before it opens the console. The minimal init avoids that
-path and reaches the shell.
+The stock NetBSD `/sbin/init` is still not in this image. Patched to ignore
+its PID 1 `setsid()` warning and built without `ALTSHELL` (so it does not wait
+at the single-user shell prompt), it still idles at `0x8000b610` after the
+wrapper's banner, before it reaches the console; the cause has not been
+isolated. The C init avoids that path.
 
 In QEMU the kernel reports `root on md0a dumps on md0b` and
 `root file system type: ffs`, then:
 
 ```text
 ramdisk: root mounted, init running
-sh: can't access tty; job control turned off
+child: fd=3 errno=0
 #
 ```
 
-`tools/test-a5-qemu.py --console` captures 2331 bytes, including the banner
-and the prompt, and passes (kernel image SHA-256
-`25b0e26c5a14be676a6e3465e1ec725f0936e45d89424d22d2cfccf662d8f5ca`, payload
-SHA-256 `c5f1117ae1a44de12b7c6924a292829c92510eb48054ee8fa129f005a65fdbb1`).
-The "can't access tty" line is because the init does not create a session or a
-controlling tty; console writes and the shell still work.
+`tools/test-a5-qemu.py --console` captures the banner and prompt (2094 bytes
+for the debug build, PASS), and the shell no longer prints
+`can't access tty; job control turned off`: the session, controlling tty and
+`/dev/tty` alias are now in place. The final C init drops the `child:` line.
+
+## Boot warnings
+
+The earlier log also carried `WARNING: system needs entropy for security`,
+`WARNING: no TOD clock present`, `WARNING: using filesystem time` and
+`WARNING: CHECK AND RESET THE DATE!`. The A5 has no battery-backed TOD clock,
+so `tools/make-a5-payload.py` now adds two properties to `/chosen`:
+`rng-seed` (32 random bytes) and `netbsd,boottime` (a 64-bit Unix time). The
+platform glue (`tools/apple_a5_platform.c`) seeds the kernel RNG with
+`rnd_add_data()` and attaches a synthetic TODR whose time is the epoch plus
+`getnanouptime()`; the clock therefore advances with the kernel tick. The
+same payload boots with none of those four warnings.
 
 ## UART and clock attach ordering
 
@@ -213,9 +234,12 @@ Still emulator-only, and the DTB is K93AP (`iPad2,1`), not the K94AP target.
   buffer early, so the address only has to be valid, readable RAM at entry.
 - The kernel's first bytes assume DRAM at `0x80000000`; the DTB's memory node
   declares `0x80000000 + 0x1f6fc000`, matching the A5.
-- No TODR, no SMP, and the AIC/timer code has still never executed on
-  hardware. The ramdisk root, the console tty and the shell are verified only
-  in QEMU; the stock init still idles in `namei`.
+- The synthetic TODR is not a real clock: it starts at the payload's
+  build-time timestamp and advances from `getnanouptime()`, so it is wrong
+  after a resume and only as good as that timestamp.
+- No SMP, and the AIC/timer code has still never executed on hardware. The
+  ramdisk root, the console tty, job control and the shell are verified only
+  in QEMU; the stock init still idles at `0x8000b610` before the console.
 
 ## The trampoline layout
 

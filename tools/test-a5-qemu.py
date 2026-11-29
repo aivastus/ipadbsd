@@ -423,7 +423,7 @@ def main():
                     # shell a moment to draw its prompt, then stop.
                     if prompt in bytes(text[marker_end:]):
                         break
-                    if last_byte - started > 1.0:
+                    if last_byte - started > 5.0:
                         break
                 rsp.send_only("c")
             print(f"console: {len(text)} bytes")

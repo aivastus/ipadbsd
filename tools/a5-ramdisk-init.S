@@ -1,13 +1,11 @@
-/* Minimal /sbin/init for the A5 ramdisk: open the console, say so, run a shell.
+/* First-stage /sbin/init for the A5 ramdisk.
  *
- * NetBSD/arm encodes the syscall number in the SWI immediate (the
- * 0xa00000 | SYS_* form; see <arm/swi.h>), not in r7.  "svc #0" is
- * the indirect SYS_syscall, which uses r0 (here the path pointer) as
- * the number and lands in an unimplemented slot.
- *
- * The console is opened three times so stdin, stdout and stderr are all
- * the console without needing dup2; the first process has an empty fd
- * table, so these become fds 0, 1 and 2.
+ * The kernel starts PID 1 with an empty descriptor table.  A static libc
+ * process cannot be the first exec target here (it stalls before main), so
+ * this small assembly wrapper opens the console, announces the ramdisk and
+ * execs the real init as a normal user exec.  The C init then forks a child,
+ * starts a session, takes the console as its controlling tty and runs the
+ * interactive shell.
  */
 	.syntax unified
 	.arm
@@ -27,11 +25,13 @@ _start:
 	mov	r1, #2
 	mov	r2, #0
 	svc	#0xa00005		@ SYS_open -> fd 2
+
 	mov	r0, #1
 	adr	r1, banner
 	mov	r2, #(banner_end - banner)
 	svc	#0xa00004		@ SYS_write
-	adr	r0, sh_path
+
+	adr	r0, init_path
 	adr	r1, argv
 	adr	r2, envp
 	svc	#0xa0003b		@ SYS_execve
@@ -41,24 +41,20 @@ _start:
 
 console_path:
 	.asciz "/dev/console"
-sh_path:
-	.asciz "/bin/sh"
+init_path:
+	.asciz "/sbin/init.real"
 banner:
 	.ascii "\nramdisk: root mounted, init running\n"
 banner_end:
 	.align 2
 argv:
-	.word sh_arg, sh_dash_i, 0
-sh_arg:
-	.asciz "sh"
-sh_dash_i:
-	.asciz "-i"
+	.word init_arg, 0
+init_arg:
+	.asciz "init"
 envp:
-	.word env_path, env_term, 0
+	.word env_path, 0
 env_path:
 	.asciz "PATH=/bin:/sbin"
-env_term:
-	.asciz "TERM=dumb"
 
 /* NetBSD-branded ELF note, required by exec_elf()'s isnetbsd check. */
 	.section .note.netbsd.ident,"a",%note

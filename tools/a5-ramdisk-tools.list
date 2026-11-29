@@ -1,0 +1,11 @@
+SRCDIRS bin sbin usr.bin usr.sbin
+PROG dmesg
+PROG uname
+PROG date
+PROG pwd
+PROG sleep
+PROG sync
+PROG mount
+PROG umount
+PROG fsck_ffs
+PROG reboot

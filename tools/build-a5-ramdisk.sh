@@ -1,17 +1,22 @@
 #!/bin/sh
 # Build the Apple A5 NetBSD ramdisk payload end to end.
 #
-#   kernel (APPLE_A5) -> static init and utilities -> FFS ramdisk -> payload
+#   kernel (APPLE_A5) -> static init pair and utilities -> FFS ramdisk -> payload
 #
 # The NetBSD parts run on a builder reachable over ssh; the payload is put
-# together locally by tools/make-a5-payload.py.  The ramdisk init is
-# tools/a5-ramdisk-init.S, which opens /dev/console on fds 0-2 and execs an
-# interactive /bin/sh.
+# together locally by tools/make-a5-payload.py.
+#
+# The image uses two init stages.  /sbin/init is a tiny assembly wrapper that
+# opens /dev/console and execs /sbin/init.real; the C init forks a child, calls
+# setsid()/TIOCSCTTY, reopens the console and runs /bin/sh -i with job control.
+# The stock NetBSD init is not used: it idles before opening the console under
+# this kernel.
 #
 # Environment overrides:
 #   D13           ssh target of the NetBSD builder (default root@d13.local)
 #   D13_SRC       NetBSD source tree on the builder (default /usr/src/netbsd)
 #   D13_OBJ       object root on the builder (default /usr/obj)
+#   D13_DESTDIR   static userland on the builder (default /usr/obj/destdir.evbarm)
 #   TOOLDIR       cross toolchain on the builder (default: first tooldir.*)
 #   OUT           output directory (default build/a5)
 #   DTB           board DTB (default: artifacts/ipad2.dtb or ipad2.dtb)
@@ -24,6 +29,7 @@ OUT=${OUT:-"$ROOT/build/a5"}
 D13=${D13:-root@d13.local}
 D13_SRC=${D13_SRC:-/usr/src/netbsd}
 D13_OBJ=${D13_OBJ:-/usr/obj}
+D13_DESTDIR=${D13_DESTDIR:-/usr/obj/destdir.evbarm}
 TOOLDIR=${TOOLDIR:-}
 DTB=${DTB:-}
 SIZE=${SIZE:-10m}
@@ -70,17 +76,41 @@ fi
 	echo "no tooldir under $D13_OBJ on $D13; build tools first" >&2
 	exit 1
 }
+CC=$TOOLDIR/bin/armv7--netbsdelf-eabihf-gcc
+STRIP=$TOOLDIR/bin/armv7--netbsdelf-eabihf-strip
 
 if [ "$SKIP_KERNEL" -eq 0 ]; then
 	echo "== kernel APPLE_A5 =="
-	ssh_d13 "cd $D13_SRC/sys/arch/evbarm/conf && $TOOLDIR/bin/nbmake-evbarm -j$JOBS APPLE_A5"
-	scp -q "$D13:$D13_OBJ/sys/arch/evbarm/compile/APPLE_A5/netbsd" \
-		"$OUT/netbsd-APPLE_A5"
+	# The port's platform glue seeds the entropy pool and installs a synthetic
+	# TODR from /chosen so the kernel does not warn about missing entropy or
+	# clock.  maxusers=64 keeps the first fork from exhausting the default
+	# table.
+	scp -q "$ROOT/tools/apple_a5_platform.c" \
+		"$D13:$D13_SRC/sys/arch/arm/apple/apple_a5_platform.c"
+	ssh_d13 "cd $D13_SRC/sys/arch/evbarm/conf &&
+		if grep -q '^maxusers' APPLE_A5; then
+			sed -i 's/^maxusers.*/maxusers 64/' APPLE_A5
+		else
+			echo 'maxusers 64' >> APPLE_A5
+		fi
+		$TOOLDIR/bin/nbconfig APPLE_A5 &&
+		cd ../compile/APPLE_A5 &&
+		$TOOLDIR/bin/nbmake-evbarm -j$JOBS"
+	for cand in "$D13_OBJ/sys/arch/evbarm/compile/APPLE_A5/netbsd" \
+		"$D13_SRC/sys/arch/evbarm/compile/APPLE_A5/netbsd"; do
+		if scp -q "$D13:$cand" "$OUT/netbsd-APPLE_A5" 2>/dev/null; then
+			break
+		fi
+	done
 else
 	echo "== kernel (skipped) =="
 	if [ ! -f "$OUT/netbsd-APPLE_A5" ]; then
-		scp -q "$D13:$D13_OBJ/sys/arch/evbarm/compile/APPLE_A5/netbsd" \
-			"$OUT/netbsd-APPLE_A5"
+		for cand in "$D13_OBJ/sys/arch/evbarm/compile/APPLE_A5/netbsd" \
+			"$D13_SRC/sys/arch/evbarm/compile/APPLE_A5/netbsd"; do
+			if scp -q "$D13:$cand" "$OUT/netbsd-APPLE_A5" 2>/dev/null; then
+				break
+			fi
+		done
 	fi
 fi
 
@@ -97,10 +127,37 @@ for d in bin/sh bin/ls bin/cat bin/echo bin/ps bin/df bin/mkdir bin/rm; do
 done
 
 echo "== init =="
-scp -q "$ROOT/tools/a5-ramdisk-init.S" "$ROOT/tools/a5-init.ld" "$D13:/tmp/"
-ssh_d13 "$TOOLDIR/bin/armv7--netbsdelf-eabihf-gcc -mfloat-abi=soft -nostdlib -static \
+scp -q "$ROOT/tools/a5-ramdisk-init.S" "$ROOT/tools/a5-init.ld" \
+	"$ROOT/tools/a5-ramdisk-init-real.c" "$D13:/tmp/"
+ssh_d13 "$CC -mfloat-abi=soft -nostdlib -static \
 	-Wl,-T,/tmp/a5-init.ld -Wl,-z,max-page-size=0x1000 \
 	-Wl,-z,common-page-size=0x1000 /tmp/a5-ramdisk-init.S -o /tmp/a5-init"
+ssh_d13 "$CC -static -O2 -fno-pie -no-pie --sysroot=$D13_DESTDIR \
+	/tmp/a5-ramdisk-init-real.c -o /tmp/a5-init-real"
+
+echo "== ramdisk utilities =="
+scp -q "$ROOT/tools/a5-ramdisk-tools.mk" "$ROOT/tools/a5-ramdisk-tools.list" \
+	"$D13:/tmp/"
+ssh_d13 "set -eu
+	mkdir -p $D13_SRC/ramdisk-tools
+	cp /tmp/a5-ramdisk-tools.mk $D13_SRC/ramdisk-tools/Makefile
+	cp /tmp/a5-ramdisk-tools.list $D13_SRC/ramdisk-tools/list
+	cd $D13_SRC/ramdisk-tools
+	$TOOLDIR/bin/nbmake-evbarm ramdisk-tools >/dev/null 2>&1 || true
+	if [ ! -f ramdisk-tools.o ] || [ ! -f dmesg.cro ]; then
+		echo 'crunch did not generate the .cro objects' >&2
+		exit 1
+	fi
+	if [ ! -x ramdisk-tools ] ||
+		$TOOLDIR/bin/armv7--netbsdelf-eabihf-readelf -d ramdisk-tools | grep -q NEEDED; then
+		$CC -static --sysroot=$D13_DESTDIR -o ramdisk-tools ramdisk-tools.o \
+			dmesg.cro uname.cro date.cro pwd.cro sleep.cro sync.cro \
+			mount.cro umount.cro fsck_ffs.cro reboot.cro \
+			-lkvm -lm -lutil -lprop
+	fi
+	$STRIP ramdisk-tools
+	cp ramdisk-tools /tmp/ramdisk-tools"
+scp -q "$D13:$D13_SRC/ramdisk-tools/ramdisk-tools" "$OUT/ramdisk-tools"
 
 echo "== FFS ramdisk =="
 ssh_d13 "R=/tmp/a5root O=$D13_OBJ SIZE=$SIZE T=$TOOLDIR sh -s" <<'REMOTE'
@@ -108,25 +165,23 @@ set -eu
 rm -rf "$R"
 mkdir -p "$R/sbin" "$R/bin" "$R/etc" "$R/dev"
 cp /tmp/a5-init "$R/sbin/init"
+cp /tmp/a5-init-real "$R/sbin/init.real"
 for b in sh ls cat echo ps df mkdir rm; do
 	cp "$O/bin/$b/$b" "$R/bin/$b"
 done
-cat > "$R/etc/rc" <<'RC'
-#!/bin/sh
-PATH=/bin:/sbin
-TERM=dumb
-export PATH TERM
-echo "ramdisk: root mounted, init running"
-exec /bin/sh
-RC
-chmod 755 "$R/etc/rc"
+cp /tmp/ramdisk-tools "$R/bin/ramdisk-tools"
+for p in dmesg uname date pwd sleep sync mount umount fsck_ffs reboot; do
+	ln -s /bin/ramdisk-tools "$R/bin/$p"
+done
 mknod "$R/dev/console" c 2 0
 mknod "$R/dev/null" c 0 2
 mknod "$R/dev/zero" c 0 3
-mknod "$R/dev/tty" c 1 0
+# ctty (major 2 minor 0) backs both names on this kernel; /dev/tty must be
+# the ctty alias for the shell's controlling-tty check to succeed.
+mknod "$R/dev/tty" c 2 0
 chmod 600 "$R/dev/console"
-"$T/bin/nbmakefs" -t ffs -s "$SIZE" -o bsize=4096,fsize=512,version=1 \
-	/tmp/ramdisk-a5.img "$R"
+"$T/bin/nbmakefs" -t ffs -s "$SIZE" -f 512 \
+	-o bsize=4096,fsize=512,version=1 /tmp/ramdisk-a5.img "$R"
 REMOTE
 scp -q "$D13:/tmp/ramdisk-a5.img" "$OUT/ramdisk-a5.img"
 

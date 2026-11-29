@@ -1,5 +1,38 @@
 # Release Notes
 
+## v26.11.29.0918 — Job control, ramdisk utilities and a quiet boot
+
+**Date:** 2026-11-29
+**Status:** shell, job control, utilities and boot warnings verified in
+`qemu-system-arm`; still not run on the iPad.
+
+The ramdisk now reaches a shell with job control. `/dev/tty` was pointing at
+the old major-1 ctty; on this kernel `cons` is cdevsw major 2, so both
+`/dev/console` and `/dev/tty` are `c 2 0`. The init is split in two: the
+assembly wrapper opens the console and execs a C init; the C init forks (PID 1
+cannot `setsid()` itself), starts a session, takes the console with
+`TIOCSCTTY`, reopens it so the vnode layer records the controlling tty, and
+runs `/bin/sh -i`. The `can't access tty; job control turned off` warning is
+gone.
+
+The image also carries a crunched `/bin/ramdisk-tools` with `dmesg`, `uname`,
+`date`, `pwd`, `sleep`, `sync`, `mount`, `umount`, `fsck_ffs` and `reboot`,
+plus the existing `sh`, `ls`, `cat`, `echo`, `ps`, `df`, `mkdir` and `rm`.
+The staged tree is 9.4 MB in a 10 MB FFS image (built with `-f 512`; the
+default inode count was too small).
+
+The four boot warnings are fixed at the payload/platform boundary: the DTB's
+`/chosen` carries a 32-byte `rng-seed` and a `netbsd,boottime` timestamp; the
+platform bootstrap feeds the first to `rnd_add_data()` and installs a
+synthetic TODR backed by `getnanouptime()`. No entropy, TOD, filesystem-time
+or date-check warning appears.
+
+Limits: the stock NetBSD init still idles at `0x8000b610` even with its PID 1
+`setsid()` warning suppressed and `ALTSHELL` removed, so the image uses the C
+init; the DTB is still K93AP and nothing was run on the iPad.
+
+Details: [A5 boot payload](docs/netbsd-a5-boot-payload.md).
+
 ## v26.11.29.0807 — Console tty and a static ramdisk shell
 
 **Date:** 2026-11-29
