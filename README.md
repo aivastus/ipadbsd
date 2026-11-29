@@ -1,5 +1,7 @@
 # iPad BSD
-*BSD on iPad
+*BSD on iPad*
+
+## NetBSD bring-up
 
 - [Release notes](RELEASE-NOTES.md)
 - [AIC1 and the A5 timer](docs/netbsd-a5-aic-and-timer.md) — what the interrupt
@@ -8,3 +10,13 @@
   the load/entry contract a loader has to honour
 - [iBEC and the A5 loader hand-off](docs/netbsd-a5-loader-handoff.md) — what
   iBEC and the bundle loader leave in the registers and caches
+
+## Background research
+
+- [Hardware and bootchain](docs/hardware.md) — A5/K94AP peripherals and the
+  jailbreak/chainload options
+- [Linux on the A5](docs/linux-cascadia.md) — Project Cascadia status,
+  `iPad2,2` specifics, Xorg and on-screen keyboard notes
+- [NetBSD feasibility and multi-boot](docs/netbsd-and-multiboot.md) — driver
+  gaps, USB gadget constraint, licensing and boot architecture
+- [Bring-up log](docs/session-log.md) — sanitized host setup and milestones
