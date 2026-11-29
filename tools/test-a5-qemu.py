@@ -34,6 +34,9 @@ import time
 
 HERE = pathlib.Path(__file__).resolve().parent
 TRAMP_LOAD = 0x80008000
+SCRATCH = 0x80400000
+BUNDLE_LOAD = 0x80000000
+BUNDLE_PAYLOAD_OFF = 0x8000
 HARNESS_LOAD = 0x70000000
 KERNEL_OFF = 0x1000
 PARAMS = 0x80008FE0
@@ -246,6 +249,10 @@ def main():
     parser.add_argument("--payload", required=True)
     parser.add_argument("--plain", action="store_true",
                         help="payload is entered at 0x80000040 with no trampoline")
+    parser.add_argument("--bundle", action="store_true",
+                        help="payload is a loader+payload+DTB bundle at 0x80000000")
+    parser.add_argument("--dtb-addr", type=lambda s: int(s, 0), default=DTB_ADDR,
+                        help="DTB address inside a --bundle")
     parser.add_argument("--dtb", help="DTB to place at 0x81000000")
     parser.add_argument("--qemu", default="qemu-system-arm")
     parser.add_argument("--cpu", default="cortex-a7",
@@ -265,25 +272,41 @@ def main():
 
     payload_path = pathlib.Path(args.payload).resolve()
     payload = payload_path.read_bytes()
+    if args.plain and args.bundle:
+        parser.error("--plain and --bundle are exclusive")
     if args.plain:
         load = ENTRY
         expected = payload
         magic = src = dst = length = None
     else:
-        load = TRAMP_LOAD
-        magic, src, dst, length = struct.unpack_from("<IIII", payload, PARAMS - TRAMP_LOAD)
-        expected = payload[KERNEL_OFF : KERNEL_OFF + length]
+        base = BUNDLE_PAYLOAD_OFF if args.bundle else 0
+        load = BUNDLE_LOAD if args.bundle else TRAMP_LOAD
+        magic, src, dst, length = struct.unpack_from(
+            "<IIII", payload, base + PARAMS - TRAMP_LOAD)
+        expected = payload[base + KERNEL_OFF : base + KERNEL_OFF + length]
 
     workdir = pathlib.Path(tempfile.mkdtemp(prefix="a5-qemu-"))
     harness = build_harness(workdir, load)
     dtb_path = pathlib.Path(args.dtb).resolve() if args.dtb else None
+    if args.bundle:
+        if args.dtb:
+            parser.error("--bundle takes the DTB from the bundle")
+        slice_path = workdir / "dtb-slice.dtb"
+        slice_path.write_bytes(payload[args.dtb_addr - BUNDLE_LOAD:])
+        dtb_path = slice_path
     if args.uart:
         if dtb_path is None:
-            parser.error("--uart requires --dtb")
+            parser.error("--uart requires --dtb or --bundle")
         patched = workdir / "dtb-uart-stub.dtb"
         old_pa = patch_uart_dtb(dtb_path, patched, UART_STUB)
         print(f"uart stub: {old_pa:#x} -> {UART_STUB:#x} (zeroed RAM page)")
         dtb_path = patched
+        if args.bundle:
+            patched_bundle = workdir / "bundle-uart-stub.bin"
+            image = bytearray(payload)
+            image[args.dtb_addr - BUNDLE_LOAD:] = patched.read_bytes()
+            patched_bundle.write_bytes(image)
+            payload_path = patched_bundle
     framebuffer = find_framebuffer(dtb_path) if dtb_path is not None else None
     log_path = pathlib.Path(args.log) if args.log else workdir / "qemu.log"
     port = free_port()
@@ -296,7 +319,7 @@ def main():
         "-device", f"loader,file={payload_path},addr={load:#x},force-raw=on",
         "-device", f"loader,file={harness},addr={HARNESS_LOAD:#x},force-raw=on",
     ]
-    if dtb_path is not None:
+    if dtb_path is not None and not args.bundle:
         command += ["-device",
                     f"loader,file={dtb_path},addr={DTB_ADDR:#x},force-raw=on"]
     emu_log = workdir / "qemu-trace.log"
@@ -320,8 +343,10 @@ def main():
         if args.plain:
             print(f"plain payload {len(payload)} bytes at {load:#x}, entered directly")
         else:
-            print(f"trampoline payload {len(payload)} bytes at {load:#x}, "
-                  f"kernel staged at {TRAMP_LOAD + KERNEL_OFF:#x}")
+            kind = "bundle" if args.bundle else "trampoline payload"
+            staged = base + KERNEL_OFF
+            print(f"{kind} {len(payload)} bytes at {load:#x}, "
+                  f"kernel staged at {load + staged:#x}")
             if magic != PARAM_MAGIC:
                 raise AssertionError(
                     f"parameter magic is {magic:#x}, expected {PARAM_MAGIC:#x}")
@@ -331,6 +356,19 @@ def main():
                 raise AssertionError("staged kernel is truncated")
 
         rsp.cmd("Pf=00000070")  # PC = 0x70000000, the harness
+        if args.bundle:
+            # 0x80000040 is also an instruction address inside the loader, so
+            # wait for the trampoline's second stage first; by then the loader
+            # has finished and the kernel entry is unambiguous.
+            if rsp.cmd(f"Z1,{SCRATCH:x},4") not in ("OK", ""):
+                raise RuntimeError("no breakpoint at trampoline scratch")
+            reply = rsp.cmd("c")
+            if reply[:1] not in ("T", "S"):
+                raise RuntimeError(f"unexpected continue reply {reply!r}")
+            if rsp.regs()[15] != SCRATCH:
+                raise RuntimeError(
+                    f"stopped at {rsp.regs()[15]:#x}, not the trampoline scratch")
+            rsp.cmd(f"z1,{SCRATCH:x},4")
         if rsp.cmd(f"Z1,{ENTRY:x},4") not in ("OK", ""):
             rsp.cmd(f"Z0,{ENTRY:x},4")
 

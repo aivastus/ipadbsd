@@ -38,6 +38,7 @@ JOBS=${JOBS:-12}
 SKIP_KERNEL=0
 RUN_TEST=0
 VERBOSE=0
+BUNDLE=0
 
 usage() {
 	cat <<EOF
@@ -49,6 +50,7 @@ usage: $0 [options]
   --size SIZE      FFS image size (default $SIZE)
   --skip-kernel    reuse OUT/netbsd-APPLE_A5 (or fetch the built kernel)
   --verbose        add bootargs "-v" to the payload DTB
+  --bundle         also emit a loader+payload+DTB bundle for iBEC
   --test           run the payload under qemu-system-arm afterwards
   -h, --help       this message
 EOF
@@ -62,6 +64,7 @@ while [ $# -gt 0 ]; do
 	--size) SIZE=$2; shift 2 ;;
 	--skip-kernel) SKIP_KERNEL=1; shift ;;
 	--verbose) VERBOSE=1; shift ;;
+	--bundle) BUNDLE=1; shift ;;
 	--test) RUN_TEST=1; shift ;;
 	-h | --help) usage; exit 0 ;;
 	*) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
@@ -315,6 +318,16 @@ python3 "$ROOT/tools/make-a5-payload.py" \
 	--bootargs="$PAYLOAD_BOOTARGS" \
 	--dtb-out "$OUT/ipad2-initrd.dtb" \
 	--out "$OUT/netbsd-a5-trampoline-ramdisk.bin"
+
+if [ "$BUNDLE" -eq 1 ]; then
+	echo "== bundle =="
+	# The initrd range lives in /chosen, so the bundle needs the patched DTB
+	# (ipad2-initrd.dtb), not the plain board tree.
+	python3 "$ROOT/tools/build-a5-bundle.py" \
+		--payload "$OUT/netbsd-a5-trampoline-ramdisk.bin" \
+		--dtb "$OUT/ipad2-initrd.dtb" \
+		--out "$OUT/netbsd-a5-bundle.bin"
+fi
 
 if [ "$RUN_TEST" -eq 1 ]; then
 	echo "== qemu test =="

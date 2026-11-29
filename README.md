@@ -10,6 +10,8 @@
   the load/entry contract a loader has to honour
 - [iBEC and the A5 loader hand-off](docs/netbsd-a5-loader-handoff.md) — what
   iBEC and the bundle loader leave in the registers and caches
+- [First boot on hardware](docs/netbsd-a5-hardware-bringup.md) — the probe
+  first, then the NetBSD bundle, and how a hang comes back
 
 ## Background research
 

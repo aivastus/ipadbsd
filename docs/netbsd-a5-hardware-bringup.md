@@ -1,0 +1,102 @@
+# First NetBSD boot on a real iPad
+
+Nothing in this repository has run on an iPad yet.  This is the order that
+keeps a failure recoverable, given two constraints: the 30-pin UART is the
+only console NetBSD has, and a hung kernel cannot be typed at.
+
+## Before anything
+
+- Jailbroken iOS with `kloader`, and the Cascadia bootchain that lets a patched
+  iBEC read a bundle from iOS's System partition.  A working Linux bundle on
+  the same device is the control: if iOS auto-boots Linux, a watchdog reset
+  comes back to Linux by itself after about two minutes; if it does not, a
+  reset lands on the iOS home screen and needs a manual relaunch.
+- The 120-second deadline NetBSD arms only covers hangs after the watchdog
+  attaches.  Whatever the loader/iBEC arms before that is the outer safety net.
+- Do not start with the NetBSD bundle.  Start with the probe.
+
+## Step 1: probe bundle
+
+The default probe build polls the real UART and arms a 30-second watchdog:
+
+```sh
+clang --target=armv7-none-eabi -march=armv7-a -mfloat-abi=soft \
+  -c tools/a5-loader-probe.S -o a5-loader-probe.o
+python3 tools/elf-section.py .text.start a5-loader-probe.o a5-loader-probe.bin
+```
+
+Stage that where the Linux kernel bundle goes and boot.  Expected on the UART:
+
+```text
+A5PROBE @80000000
+ r0=... r1=...
+cpsr=... sctlr=...
+ttbr0=... ttbcr=...
+midr=... mpidr=...
+dtb=...
+```
+
+Record `sctlr`: the NetBSD loader and trampoline assume the MMU and caches are
+off and that VA equals PA.  If `M` or `C` is set here, stop and revisit the
+trampoline's cache maintenance before continuing.
+
+Then do nothing.  The watchdog should reset the iPad after 30 seconds.  If it
+does not, the reset path is broken and step 2 is unsafe.
+
+## Step 2: NetBSD bundle
+
+```sh
+tools/build-a5-ramdisk.sh --dts tools/dts/apple-a5-ipad2-net.dts --bundle
+```
+
+That writes `build/a5/netbsd-a5-bundle.bin` plus `...bin.json` with the loader,
+payload and DTB addresses and hashes.  The bundle's DTB must be the
+initrd-patched `ipad2-initrd.dtb`; assembling one by hand from the plain board
+tree boots to `cannot mount root` because `/chosen` has no initrd range.
+
+The layout is the one `tools/build-a5-bundle.py` checks:
+
+| Address | Contents |
+| --- | --- |
+| `0x80000000` | loader (`tools/a5-boot-loader.S`, at most 32 KB) |
+| `0x80008000` | composite payload (trampoline + kernel + initrd) |
+| `0x81000000` | DTB, placed by padding the payload range |
+
+Stage the bundle where iBEC reads the Linux kernel and boot.  Expected on the
+UART:
+
+1. `A5BOOT netbsd` from the loader, within a second.
+2. `NetBSD/evbarm (fdt) booting ...` and the device list.
+3. `ramdisk: root mounted, init running`, then `# `.
+
+If the banner appears but the kernel does not, suspect the hand-off
+(`tools/test-a5-qemu.py --bundle` exercises it in the emulator).  If nothing
+appears at all, the bundle was not loaded, or the UART is not where iBoot left
+it — the loader's banner write is bounded so that a wrong UART cannot stop the
+hand-off, but that also means silence is ambiguous.
+
+## The deadline
+
+The kernel arms a 120-second watchdog deadline at attach and nothing pets it,
+so a boot that reaches `# ` still resets after two minutes.  That is the
+intended bring-up behaviour: an unattended iPad always comes back.  The
+ramdisk does not carry `wdogctl(8)` yet, so the deadline cannot be disarmed
+from it; a longer interactive session needs that utility added to
+`tools/a5-ramdisk-tools.mk`.
+
+## Recovery
+
+| Symptom | Action |
+| --- | --- |
+| No output, stays dark | Wait for the loader's watchdog (30 s) or the kernel's (120 s). |
+| Still nothing after minutes | Hold Home+Power to force a reset. |
+| Boots, then resets after 120 s | The boot deadline; expected without `wdogctl`. |
+| Reaches `# ` but wifi/sdio lines look wrong | Expected on the first run; capture the whole boot with `tools/a5-console-log.py` if the CDC-ACM console is up. |
+
+## What to record
+
+- the probe's `sctlr`, `ttbr0` and `ttbcr` values,
+- the loader banner and the first kernel lines,
+- whether the kernel reaches `# `, and the last line before any reset,
+- `dmesg` once a shell exists: it replays everything printed before the
+  console was attached, including the PMU, gate and SDIO messages.

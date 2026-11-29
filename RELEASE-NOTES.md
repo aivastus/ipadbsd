@@ -1,5 +1,39 @@
 # Release Notes
 
+## v26.11.29.2220 — Bootable bundle and the hardware runbook
+
+**Date:** 2026-11-29
+**Status:** the bundle boots to a shell in `qemu-system-arm`; nothing has run
+on the iPad.
+
+Three pieces were missing between "the payload exists" and "try it on the
+device safely":
+
+- **`tools/a5-boot-loader.S`** — a small loader that replaces Cascadia's GPL
+  one for NetBSD: parks the secondary core, arms the watchdog, prints
+  `A5BOOT netbsd` on the UART iBoot left running, and enters the trampoline
+  with `r0 = 0`, `r1 = ~0`, `r2 = DTB`.  Its UART wait is bounded, so a wrong
+  UART cannot stop the hand-off.
+- **`tools/build-a5-bundle.py`** — assembles
+  loader + pad to `0x8000` + payload + pad to `0x81000000` + DTB, refuses
+  overlap, a loader over 32 KB, a DTB without the FDT magic, and any
+  relocation left in the flat loader section.  `build-a5-ramdisk.sh --bundle`
+  drives it with the initrd-patched DTB.
+- **`docs/netbsd-a5-hardware-bringup.md`** — probe bundle first, check that
+  the 30-second watchdog returns to iOS, then the NetBSD bundle, what the
+  UART should show, the 120-second deadline, and recovery.
+
+`tools/test-a5-qemu.py --bundle` enters the bundle at `0x80000000` as iBEC
+would.  It has to break at the trampoline's scratch copy before breaking at
+`0x80000040`, because that address is also an instruction inside the loader
+and the first version stopped on a watchdog store.  The run reports the entry
+registers, a byte-exact relocated kernel, the shell banner and the framebuffer
+check, then PASS.
+
+The emulator also caught a real bug in the loader: `bl puts` is a relocation
+in a flat binary and was left unresolved, and the fix (the probe's `adr lr` /
+`b` form) is now enforced by the builder.
+
 ## v26.11.29.2211 — Arm a boot deadline instead of disarming the A5 watchdog
 
 **Date:** 2026-11-29

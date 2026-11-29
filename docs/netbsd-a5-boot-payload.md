@@ -78,8 +78,9 @@ The proven Linux boot chain for this hardware loads its kernel at
 `0x80000040`, 0x7fc0 bytes lower, and it does not relocate itself.
 
 So `netbsd-a5.bin` cannot simply replace the Linux kernel inside an existing
-Cascadia bundle. One of these is required. The second is implemented by
-`tools/a5-trampoline.S`; the first still is not:
+Cascadia bundle. Both halves now exist: the trampoline (below) and a loader of
+our own, `tools/a5-boot-loader.S`, which replaces Cascadia's GPL loader in a
+NetBSD bundle. Either could be used on its own:
 
 1. Point the loader at `0x80000040`, with entry `0x80000040` — a change to
    whatever staging loader/iBEC patch currently hardcodes `0x80008000`.
@@ -453,6 +454,14 @@ DTB is K93AP (`iPad2,1`), not the K94AP target.
   stage 2, puts the initrd at `0x80500000`-`0x80f00000` and the DTB at
   `0x81000000`. `tools/test-a5-trampoline.py` reports `relocated image
   matches: True` and `r0=0x0 r1=0xffffffff r2=0x81000000` (PASS).
+- The bundle path was exercised as well.  `tools/build-a5-bundle.py` builds
+  `loader + pad to 0x8000 + payload + pad to 0x81000000 + DTB`; the emulator
+  driver's `--bundle` mode enters it at `0x80000000` as iBEC would and stops
+  at the trampoline's scratch copy, then at the kernel entry.  It reported
+  `entry registers: r0=0x0 r1=0xffffffff r2=0x81000000`, `image matches the
+  staged kernel`, `ramdisk: root mounted`, the framebuffer check and PASS.
+  Assembling the bundle from the plain board DTB instead of the initrd-patched
+  one boots to `cannot mount root`, so that is the failure mode to watch.
 - Nothing was loaded, executed, or written to a device.
 
 ## Open risks
