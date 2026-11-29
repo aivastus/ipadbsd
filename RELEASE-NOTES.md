@@ -1,5 +1,30 @@
 # Release Notes
 
+## v26.11.29.2147 — Release the BCM4329 from reset before probing SDIO
+
+**Date:** 2026-11-29
+**Status:** builds and the emulator gate still PASSes; the reset release is
+hardware-only.
+
+The Linux boot log from the iPad showed a step the NetBSD probe was missing.
+Linux allocates an `mmc-pwrseq`, and the PMU dump from the same boot reads
+register `0x64 = 0x09` -- bit 1, the BCM4329's REG_ON (PMU GPIO 3), clear --
+so the chip sits in reset until the host releases it.  The NetBSD driver
+never touched it, which would have produced `no card answered CMD5` on
+hardware however the host was clocked.
+
+`apple_a5_sdhc_card_probe()` now calls `apple_a5_pmu_wifi_power()` after bus
+power is applied, waits 100 ms for the chip's boot ROM, then clocks the bus
+at 400 kHz and sends CMD5, the order the pwrseq gives Linux.  The helper
+lives in the platform glue because that is where the polled I2C0 path to the
+D1946 already is; `tools/apple_a5_pmu.h` is its one-function interface.
+NetBSD's `fdtbus_register_mmc_pwrseq()` exists, but nothing in `dev/sdmmc`
+calls it, so there is no generic path to attach to.
+
+Also checked against the log: the SDHCI base clock (48 MHz) and the 25 MHz
+card speed match the driver's constants, and the DAT-reset realignment Linux
+logs on this boot is the quirk the driver's CMD53 hook implements.
+
 ## v26.11.29.2141 — Capture the iPad USB console to a timestamped log
 
 **Date:** 2026-11-29

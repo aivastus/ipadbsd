@@ -200,6 +200,15 @@ way a tethered NetBSD run needs them.
   `clocks = <&sdio_ps>` and `clock-names = "gate"`. The sdhc attachment
   enables it before it maps the block, so a closed gate now produces
   `no controller at 0x30000000` rather than a wedge.
+- **BCM4329 REG_ON.** The Wi-Fi chip has its own reset, PMU GPIO 3
+  (register `0x64`, bit 1, high to run).  iBEC leaves it deasserted: the PMU
+  dump early in a Linux boot reads `0x64 = 0x09`, bit 1 clear, and Linux
+  allocates an `mmc-pwrseq` and raises it before the card probe.  NetBSD's
+  sdmmc layer has the `fdtbus_register_mmc_pwrseq()` plumbing but nothing in
+  `dev/sdmmc` calls it, so `apple_a5_sdhc_card_probe()` calls
+  `apple_a5_pmu_wifi_power()` (exported by the platform glue) after bus power
+  is applied, waits 100 ms for the chip's boot ROM, then clocks the bus at
+  400 kHz and sends CMD5.
 - **D1946 USB input limit.** Register `0x3d` is the input current limit;
   iBEC hands over with it at `0x02`, about 100 mA, while a tethered iPad 2
   draws 500-750 mA. The encoding is 12.5 mA a step from 75 mA
@@ -229,6 +238,9 @@ The board identifies as `iPad2,1` / `apple,k93ap`, not the `K94AP` target.
 - `clk_summary` lists `sdio-ps` at 24 MHz, enable count 1, consumer
   `30000000.sdio`, id `gate` -- the same node, rate and `clock-names` this
   tree uses.
+- `allocated mmc-pwrseq` before the host registers, and the PMU dump shows
+  `0x64 = 0x09` (REG_ON bit clear) before the probe -- the register the
+  NetBSD probe now sets.
 - `apple-pmu-charger ... charger@3d: 0x3d = 0x02 (100 mA) at probe, VBUS on,
   armed`, which is the iBEC default the platform glue now raises.  The
   driver had already taken the limit to 1000 mA, and the battery still read
@@ -285,7 +297,9 @@ interactive path.
   `apple,s5l8940x-pmgr-clk-gate` node enabled by `tools/apple_a5_clk.c`
   before the host is handed to `sdhc(4)`. Attach is skipped, with a console
   message, when the version register reads all ones or when no card answers
-  CMD5 within 200 ms.
+  CMD5 within 200 ms.  The BCM4329's REG_ON is PMU GPIO 3 (register `0x64`,
+  bit 1); iBEC leaves it deasserted, so the probe releases it and waits
+  100 ms before CMD5.
 - **USB Ethernet:** `tools/apple_a5_udc.c` is a standalone DWC2 device-mode
   CDC-ECM function. It answers standard and CDC control requests, uses EP0
   control, EP1 interrupt IN, EP2 bulk OUT and EP3 bulk IN, and creates `ue0`
@@ -377,11 +391,13 @@ DTB is K93AP (`iPad2,1`), not the K94AP target.
   buffer early, so the address only has to be valid, readable RAM at entry.
 - The kernel's first bytes assume DRAM at `0x80000000`; the DTB's memory node
   declares `0x80000000 + 0x1f6fc000`, matching the A5.
-- The SDIO gate write and the charger write have never run on hardware. The
-  gate register and its 0xf/0xf encoding come from the A5 device tree, and
-  the charger register and encoding from the A5 PMU research, but only the
-  read paths are exercised in QEMU; a wrong charger transaction would be
-  caught by the read-back log line, not by a test.
+- The SDIO gate write, the REG_ON release and the charger write have never
+  run on hardware.  The gate register and its 0xf/0xf encoding come from the
+  A5 device tree, the charger register and encoding from the A5 PMU
+  research, and the REG_ON register and bit from the K93 device tree rather
+  than a datasheet.  Only the read paths are exercised in QEMU; a wrong
+  charger transaction would be caught by the read-back log line, and a wrong
+  REG_ON poke only by the CMD5 probe failing.
 - The PMU path has never run on hardware. The D1946 register address comes
   from the A5 I2C driver, but the RTC byte order and epoch are not documented;
   the sanity check chooses between the plausible combinations using the

@@ -39,6 +39,8 @@
 
 #include <arch/evbarm/fdt/platform.h>
 
+#include <arm/apple/apple_a5_pmu.h>
+
 extern struct arm32_bus_dma_tag arm_generic_dma_tag;
 extern struct bus_space arm_generic_bs_tag;
 
@@ -56,6 +58,8 @@ extern struct bus_space arm_generic_bs_tag;
 #define	APPLE_A5_PMU_RTC_REG	0x5d
 #define	APPLE_A5_PMU_CHG_REG	0x3d
 #define	APPLE_A5_PMU_CHG_500MA	0x22
+#define	APPLE_A5_PMU_WIFI_REG	0x64
+#define	APPLE_A5_PMU_WIFI_ON	0x02
 
 /*
  * A5 watchdog.  The 24 MHz counter at 0x3f103020 is the SoC's reset timer;
@@ -243,6 +247,28 @@ apple_a5_pmu_read(uint32_t *value)
 	*value = (uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8) |
 	    ((uint32_t)bytes[2] << 16) | ((uint32_t)bytes[3] << 24);
 	return 0;
+}
+
+/*
+ * The BCM4329's REG_ON is PMU GPIO 3: register 0x64, bit 1, high to run.
+ * iBEC leaves the chip in reset, so the SDIO host has to release it before
+ * its CMD5 probe.  The chip is configured the same way the K93 device tree
+ * does it; the level bit and register come from that tree, not a datasheet.
+ */
+int
+apple_a5_pmu_wifi_power(void)
+{
+	uint8_t v;
+	int error;
+
+	error = apple_a5_pmu_read_reg(APPLE_A5_PMU_WIFI_REG, &v, 1);
+	if (error != 0)
+		return error;
+	if ((v & APPLE_A5_PMU_WIFI_ON) != 0)
+		return 0;
+
+	return apple_a5_pmu_write_reg(APPLE_A5_PMU_WIFI_REG,
+	    v | APPLE_A5_PMU_WIFI_ON);
 }
 
 /*

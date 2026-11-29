@@ -37,6 +37,8 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #include <dev/sdmmc/sdhcvar.h>
 #include <dev/sdmmc/sdmmcvar.h>
 
+#include <arm/apple/apple_a5_pmu.h>
+
 #define	A5_SDIO_CLKBASE_KHZ	48000
 #define	A5_SDIO_INIT_CLK_KHZ	400
 #define	A5_SDIO_CMD5		5
@@ -185,6 +187,7 @@ apple_a5_sdhc_card_probe(struct apple_a5_sdhc_softc *sc)
 	uint16_t clk, status, eintr;
 	uint32_t resp;
 	u_int div, i;
+	int error;
 	bool present;
 
 	/* 3.3 V onto the bus.  sdhc(4) resets this host again anyway. */
@@ -194,6 +197,18 @@ apple_a5_sdhc_card_probe(struct apple_a5_sdhc_softc *sc)
 	if (!(bus_space_read_1(sc->sc_bst, sc->sc_bsh, SDHC_POWER_CTL) &
 	    SDHC_BUS_POWER))
 		return false;
+
+	/*
+	 * Release the BCM4329 from reset.  iBEC leaves its REG_ON (PMU GPIO 3)
+	 * deasserted, and a chip held in reset never answers CMD5; Linux does
+	 * this with an mmc-pwrseq, so the tree's reset sequencing is power,
+	 * REG_ON, 100 ms for the boot ROM, then the identification clock.
+	 */
+	error = apple_a5_pmu_wifi_power();
+	if (error != 0)
+		aprint_verbose_dev(sc->sc_base.sc_dev,
+		    "couldn't release the Wi-Fi reset (%d)\n", error);
+	sdmmc_delay(100000);
 
 	/*
 	 * Identification clock: base / (2 * divisor).  SDCLK stays off

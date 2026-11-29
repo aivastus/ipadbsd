@@ -103,6 +103,7 @@ if [ "$SKIP_KERNEL" -eq 0 ]; then
 	scp -q "$ROOT/tools/apple_a5_sdhc.c" \
 		"$ROOT/tools/apple_a5_clk.c" \
 		"$ROOT/tools/apple_a5_udc.c" \
+		"$ROOT/tools/apple_a5_pmu.h" \
 		"$D13:$D13_SRC/sys/arch/arm/apple/"
 	scp -q "$ROOT/tools/patch-apple-a5-net.py" "$D13:/tmp/"
 	ssh_d13 "cd $D13_SRC/sys/arch/evbarm/conf &&
