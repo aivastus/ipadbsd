@@ -1,10 +1,15 @@
 /*
  * Minimal loader for the NetBSD A5 bundle.
  *
- * iBEC loads the bundle at 0x80000000 and branches here.  The entry state is
- * the one tools/a5-loader-probe.S reports on hardware: MMU and caches off,
- * SVC with IRQ/FIQ masked, r0-r3 not meaningful.  This loader:
+ * iBEC loads the bundle at 0x80000000 and branches here.  SVC with IRQ/FIQ
+ * masked and r0-r3 not meaningful; the MMU and caches may be either way,
+ * because iBEC's upgrade path starts a Mach-O the way it starts a kernel
+ * (on), while the probe at 0x80000000 reports the state as it found it.
+ * This loader:
  *
+ *   - turns the MMU, D-cache, I-cache and branch prediction off, the same
+ *     teardown Cascadia's loader performs, so the entry state does not
+ *     matter,
  *   - parks the secondary core (the loader was observed to run twice over
  *     itself otherwise),
  *   - arms the A5 watchdog so a failed hand-off returns to iOS instead of
@@ -63,6 +68,23 @@ m_banner:
 a5_boot_main:
 	cpsid	if
 	ldr	sp, =LOADER_STACK_TOP
+
+	@ The trampoline, its cache maintenance and NetBSD all assume the MMU and
+	@ caches are off.  iBEC's upgrade boot enters the bundle the way it enters
+	@ a kernel, so clear them here; if they are already off this changes
+	@ nothing.  The mappings are identity, so execution continues at the same
+	@ physical address after M is cleared.
+	mrc	p15, 0, r0, c1, c0, 0		@ SCTLR
+	bic	r0, r0, #1			@ M: MMU
+	bic	r0, r0, #4			@ C: D-cache
+	bic	r0, r0, #0x1000		@ I: I-cache
+	bic	r0, r0, #0x800			@ Z: branch prediction
+	mcr	p15, 0, r0, c1, c0, 0
+	dsb
+	isb
+	mcr	p15, 0, r0, c7, c5, 0		@ invalidate I-cache and BTB
+	dsb
+	isb
 
 	@ Only the boot core continues.  The other spins here rather than
 	@ running the hand-off a second time.

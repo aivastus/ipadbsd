@@ -1,5 +1,25 @@
 # Release Notes
 
+## v26.11.29.2242 — A PC-less route for the NetBSD bundle
+
+**Date:** 2026-11-29
+**Status:** the loader change is in the emulator gate; the iOS staging has
+not been run.
+
+iBEC's `upgrade` boot starts the bundle the way it starts a kernel, with the
+MMU and caches on, while the loader assumed the state the probe reports (off).
+The loader now clears SCTLR M, C, I and Z and invalidates the I-cache itself,
+the same teardown Cascadia's loader performs, so either entry state works; the
+bundle gate still PASSes.
+
+`docs/netbsd-a5-hardware-bringup.md` gains a step 3 that stages the bundle on
+the iPad's own iOS.  `/kernelcache` must be an img3 `krnl` wrapping a
+`complzss` Mach-O whose single segment is the bundle at `0x80000000`; the
+NetBSD bundle has that shape and goes in unchanged.  The container comes from
+Cascadia's `make-pcless.py` (GPL, used from its checkout, not vendored), the
+16,779,789-byte bundle becomes an ~18.9 MB kernelcache inside iBEC's limits,
+and the existing Linux `/kernelcache` is backed up before it is replaced.
+
 ## v26.11.29.2238 — A CDC-ACM console on the A5 UDC
 
 **Date:** 2026-11-29

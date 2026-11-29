@@ -16,6 +16,11 @@ and a hung kernel cannot be typed at.
 - The 120-second deadline NetBSD arms only covers hangs after the watchdog
   attaches.  Whatever the loader/iBEC arms before that is the outer safety net.
 - Do not start with the NetBSD bundle.  Start with the probe.
+- For the PC-less route in step 3: a previous Cascadia PC-less install on the
+  iPad's iOS — `/usr/local/cascadia/kloader`, `iBEC.upgrade`, `/usr/bin/linux`,
+  and `patch-ibec-upgrade.py` applied to iBEC — plus the Cascadia checkout and
+  IPSW that built it.  The device must be in iOS to start this; if it is in
+  Linux, its `reboot` returns to iOS.
 
 ## Step 1: probe bundle
 
@@ -125,6 +130,91 @@ kernel is the one with `Apple A5 DWC2 (CDC-ECM + CDC-ACM console)` in its
 `dmesg`; an older kernel still enumerates only ECM.  If the port does not
 appear at all, the host saw the device before the ACM descriptors were in
 place, and a re-plug fixes the binding.
+
+## Step 3: boot it from iOS, without a computer
+
+The iPad's own iOS can start the bundle with `kloader`, provided a Cascadia
+PC-less install is already there: `/usr/local/cascadia/kloader`,
+`/usr/local/cascadia/iBEC.upgrade` and `/usr/bin/linux`, with iBEC patched so
+it boots by itself through its `upgrade` path, reading `/kernelcache`,
+`/ramdisk` and `/devicetree` from the System partition.  That is how the
+Linux install on this device boots.
+
+`/kernelcache` is not the raw bundle.  The upgrade path wants an img3 `krnl`
+containing a `complzss` Mach-O whose single segment is the bundle at
+`0x80000000`, entered at `0x80000000`.  The NetBSD bundle has the same shape —
+loader at 0, payload at `0x80008000`, DTB at `0x81000000` — so it goes in
+unchanged.  The container is built with Cascadia's own script, used from a
+Cascadia checkout rather than copied into this tree (it is GPL-2.0):
+
+```sh
+tools/build-a5-ramdisk.sh --dts tools/dts/apple-a5-ipad2-net.dts --bundle
+
+python3 <cascadia>/devices/a5/scripts/make-pcless.py --board k93 \
+  --ipsw iPad2,1_8.4.1_12H321_Restore.ipsw \
+  --bundle build/a5/netbsd-a5-bundle.bin \
+  --devicetree <cascadia>/build/k93/firmware-12H321/DeviceTree.k93ap.img3.dec \
+  --out build/a5/pcless-netbsd
+```
+
+That writes `kernelcache`, `ramdisk` (4 KiB of zeroes; iBEC refuses to go on
+without one) and `devicetree` (iBEC fills it in; neither kernel reads it).
+The current bundle is 16,779,789 bytes, so the segment ends at `0x81001000`,
+well below iBEC's `0x84000000` load buffer, and the all-literal LZSS makes a
+kernelcache of about 18.9 MB — inside the 63 MB load limit and the 40 MB heap
+allowance.  `--board k93` only selects which IPSW images supply the
+containers' tags; the K94 device runs the same iBoot build and the K93 device
+tree is not consumed.
+
+On the iPad's iOS, over the same USB SSH the Cascadia install used:
+
+```sh
+df -k /; ls -l /usr/local/cascadia /usr/bin/linux
+mkdir -p /private/var/root/netbsd-backup
+cp -p /kernelcache /ramdisk /devicetree /private/var/root/netbsd-backup/
+mount -uw / 2>/dev/null   # only if System is mounted read-only
+```
+
+Then push the three files as `*.new`, compare sizes, rename them and sync
+twice with 40 seconds in between: iBEC does not replay the HFS+ journal, so a
+file that is only in the cache is a boot that reads stale data.  The System
+root needs about 19 MB free once the old Linux kernelcache is replaced.
+
+Boot from a terminal on the iPad, or over SSH with hangups ignored:
+
+```sh
+/usr/bin/linux
+```
+
+`kloader` puts iOS to sleep and iBEC runs on the next wake; the screen may
+stay dark for minutes until Home is pressed.  Then:
+
+- The loader's `A5BOOT netbsd` banner, and everything before the UDC attaches,
+  goes to the UART only.  Without the 30-pin breakout the first visible output
+  is the ACM port, which appears when `apple_a5_udc` is configured.
+- On the Mac: `ls /dev/cu.usbmodem*`, then `screen /dev/cu.usbmodemXXXX
+  115200`.  The port exists only from enumeration onward, so the earliest
+  lines on it are the ones after `applea5udc0`; `dmesg` replays the rest once
+  a shell exists.
+- The 120-second watchdog returns the iPad to iOS if the boot stops after the
+  kernel attaches.  Before that the loader's deadline, and Home+Power if
+  kloader never handed over, are the ways back.
+
+Put the Linux kernelcache back before booting Linux again:
+
+```sh
+cp -p /private/var/root/netbsd-backup/kernelcache /kernelcache
+cp -p /private/var/root/netbsd-backup/ramdisk /ramdisk
+cp -p /private/var/root/netbsd-backup/devicetree /devicetree
+sync; sleep 40; sync
+```
+
+Unverified: the container has not been built or booted here.  The two
+assumptions are that iBEC's upgrade entry needs the same MMU and cache
+teardown as Cascadia's bundle entry (the loader now performs it itself) and
+that the three files fit the free space on the System partition.  The
+USB/`kDFU` route, with the Mac pushing the bundle, stays the fallback and
+needs no System-partition staging.
 
 ## The deadline
 
