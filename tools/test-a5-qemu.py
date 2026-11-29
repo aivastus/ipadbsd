@@ -65,18 +65,25 @@ class Rsp:
 
     def _packet(self):
         while True:
-            byte = self._take(1)
-            if byte in (b"+", b"-"):
+            # Parse from the buffer without consuming an incomplete packet, so
+            # a timeout in wait() can be retried without losing bytes.
+            while self.buf[:1] in (b"+", b"-"):
+                self.buf = self.buf[1:]
+            if not self.buf.startswith(b"$"):
+                if self.buf:
+                    self.buf = self.buf[1:]
+                else:
+                    self._fill(1)
                 continue
-            if byte != b"$":
+            end = self.buf.find(b"#")
+            if end < 0:
+                self._fill(len(self.buf) + 1)
                 continue
-            data = bytearray()
-            while True:
-                char = self._take(1)
-                if char == b"#":
-                    self._take(2)
-                    break
-                data += char
+            if len(self.buf) < end + 3:
+                self._fill(end + 3)
+                continue
+            data = self.buf[1:end]
+            self.buf = self.buf[end + 3:]
             if data[:1] == b"O" and len(data) > 1 and len(data) % 2 == 1 and all(
                 chr(byte) in "0123456789abcdefABCDEF" for byte in data[1:]
             ):  # console output, not the "OK" reply
@@ -106,13 +113,11 @@ class Rsp:
         previous = self.sock.gettimeout()
         self.sock.settimeout(timeout)
         try:
-            first = self._take(1)
+            return self._packet()
         except socket.timeout:
             return None
         finally:
             self.sock.settimeout(previous)
-        self.buf = first + self.buf
-        return self._packet()
 
     def regs(self):
         raw = bytes.fromhex(self.cmd("g"))
@@ -373,38 +378,62 @@ def main():
             rsp.cmd(f"Z2,{UART_TX:x},4")
             rsp.sock.settimeout(2.0)
             text = bytearray()
+            marker = b"ramdisk: root mounted"
+            prompt = b"# "
+            marker_end = None
             started = time.monotonic()
+            last_byte = started
             rsp.send_only("c")
             while time.monotonic() - started < duration:
-                reply = rsp.wait(0.25)
+                reply = rsp.wait(0.5)
                 if reply is None:
                     rsp.sock.sendall(b"\x03")
-                    reply = rsp.wait(0.25)
+                    reply = rsp.wait(0.5)
                     if reply is None:
                         continue
-                if "watch" in reply:
-                    # The watchpoint traps before the store executes.  Step over
-                    # it with the watchpoint off, then read what landed.
-                    rsp.cmd(f"z2,{UART_TX:x},4")
-                    rsp.cmd("s")
-                    word = struct.unpack("<I", rsp.read(UART_TX, 4))[0]
-                    text.append(word & 0xFF)
-                    sys.stdout.write(chr(word & 0xFF))
-                    sys.stdout.flush()
-                    rsp.cmd(f"Z2,{UART_TX:x},4")
-                    if (len(text) >= 8192
-                            or b"root device (default md0a):" in text
-                            or b"root file system type: ffs" in text
-                            or b"ramdisk: root mounted" in text):
-                        break
-                    rsp.send_only("c")
-                else:
+                if "watch" not in reply:
                     pc = rsp.regs()[15]
                     print(f"  {time.monotonic() - started:5.2f}s pc={pc:#x}")
                     rsp.send_only("c")
+                    continue
+                # The watchpoint traps before the store executes.  Step over
+                # it with the watchpoint off, then read what landed.
+                try:
+                    rsp.cmd(f"z2,{UART_TX:x},4")
+                    rsp.cmd("s")
+                    word = struct.unpack("<I", rsp.read(UART_TX, 4))[0]
+                except (socket.timeout, RuntimeError) as exc:
+                    print(f"\nconsole capture stopped after {len(text)} bytes: {exc}")
+                    break
+                finally:
+                    try:
+                        rsp.cmd(f"Z2,{UART_TX:x},4")
+                    except (socket.timeout, RuntimeError):
+                        pass
+                text.append(word & 0xFF)
+                last_byte = time.monotonic()
+                sys.stdout.write(chr(word & 0xFF))
+                sys.stdout.flush()
+                if marker_end is None and marker in text:
+                    marker_end = len(text)
+                if len(text) >= 8192:
+                    break
+                if marker_end is not None:
+                    # The rc marker proves init and /etc/rc ran.  Give the
+                    # shell a moment to draw its prompt, then stop.
+                    if prompt in bytes(text[marker_end:]):
+                        break
+                    if last_byte - started > 1.0:
+                        break
+                rsp.send_only("c")
             print(f"console: {len(text)} bytes")
             sys.stdout.write(text.decode("latin-1").replace("\r", ""))
             print()
+            if marker not in text:
+                failure = failure or AssertionError(
+                    "console did not reach the /etc/rc marker")
+            elif prompt not in bytes(text[marker_end:]):
+                print("note: no shell prompt captured after /etc/rc")
     except Exception as exc:  # noqa: BLE001 - report the reason for the failure
         failure = exc
     finally:

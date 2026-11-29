@@ -1,5 +1,36 @@
 # Release Notes
 
+## v26.11.29.0807 — Console tty and a static ramdisk shell
+
+**Date:** 2026-11-29
+**Status:** shell and utilities boot in `qemu-system-arm`; still not run on the
+iPad.
+
+The ramdisk now boots to an interactive shell. `/dev/console` was opening the
+wrong cdevsw: this kernel registers `cons` at major 2 (`mem` 0, `ctty` 1), so
+the node is `c 2 0`; `/dev/null` is `c 0 2`, `/dev/zero` `c 0 3` and
+`/dev/tty` `c 1 0`. A minimal init (`tools/a5-ramdisk-init.S`) opens the
+console on fds 0-2 and execs `/bin/sh -i`.
+
+The userland is static (`nbmake-evbarm MKPIE=no LDSTATIC=-static`): the dynamic
+loader hangs after mapping libc. The image carries `sh`, `ls`, `cat`, `echo`,
+`ps`, `df`, `mkdir` and `rm` (8.3 MB) in a 10 MB FFS image at `0x80500000`;
+it must stay below the DTB at `0x81000000`.
+
+`tools/build-a5-ramdisk.sh` now does kernel, init, FFS image and payload in one
+run (`--test` adds the QEMU console check). `tools/test-a5-qemu.py --console`
+captures the banner and the `# ` prompt (2331 bytes, PASS) and no longer aborts
+on an idle guest: its gdb packet parser is buffer-based, so an ack read while
+the guest is running no longer turns into a timeout.
+
+Limits: the stock NetBSD `/sbin/init` idles in a `namei` before opening the
+console under this kernel, so the image uses the minimal init; the shell
+reports "can't access tty; job control turned off" because init does not
+create a session or controlling tty; and the DTB is still K93AP, not the K94AP
+target.
+
+Details: [A5 boot payload](docs/netbsd-a5-boot-payload.md).
+
 ## v26.11.29.0155 — A5 payload embeds an FFS ramdisk root
 
 **Date:** 2026-11-29

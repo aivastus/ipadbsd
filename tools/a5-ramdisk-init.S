@@ -1,4 +1,14 @@
-/* Minimal /sbin/init for the A5 ramdisk: open the console, say so, idle. */
+/* Minimal /sbin/init for the A5 ramdisk: open the console, say so, run a shell.
+ *
+ * NetBSD/arm encodes the syscall number in the SWI immediate (the
+ * 0xa00000 | SYS_* form; see <arm/swi.h>), not in r7.  "svc #0" is
+ * the indirect SYS_syscall, which uses r0 (here the path pointer) as
+ * the number and lands in an unimplemented slot.
+ *
+ * The console is opened three times so stdin, stdout and stderr are all
+ * the console without needing dup2; the first process has an empty fd
+ * table, so these become fds 0, 1 and 2.
+ */
 	.syntax unified
 	.arm
 	.text
@@ -8,24 +18,47 @@ _start:
 	adr	r0, console_path
 	mov	r1, #2			@ O_RDWR
 	mov	r2, #0
-	mov	r7, #5			@ SYS_open
-	svc	#0
-	cmp	r0, #0
-	movlt	r0, #1
+	svc	#0xa00005		@ SYS_open -> fd 0
+	adr	r0, console_path
+	mov	r1, #2
+	mov	r2, #0
+	svc	#0xa00005		@ SYS_open -> fd 1
+	adr	r0, console_path
+	mov	r1, #2
+	mov	r2, #0
+	svc	#0xa00005		@ SYS_open -> fd 2
+	mov	r0, #1
 	adr	r1, banner
 	mov	r2, #(banner_end - banner)
-	mov	r7, #4			@ SYS_write
-	svc	#0
-1:
-	mov	r7, #20			@ SYS_getpid; a scheduling point
-	svc	#0
-	b	1b
+	svc	#0xa00004		@ SYS_write
+	adr	r0, sh_path
+	adr	r1, argv
+	adr	r2, envp
+	svc	#0xa0003b		@ SYS_execve
+	mov	r0, #1
+	svc	#0xa00001		@ SYS_exit, only if execve failed
 	.size _start, .-_start
+
 console_path:
 	.asciz "/dev/console"
+sh_path:
+	.asciz "/bin/sh"
 banner:
 	.ascii "\nramdisk: root mounted, init running\n"
 banner_end:
+	.align 2
+argv:
+	.word sh_arg, sh_dash_i, 0
+sh_arg:
+	.asciz "sh"
+sh_dash_i:
+	.asciz "-i"
+envp:
+	.word env_path, env_term, 0
+env_path:
+	.asciz "PATH=/bin:/sbin"
+env_term:
+	.asciz "TERM=dumb"
 
 /* NetBSD-branded ELF note, required by exec_elf()'s isnetbsd check. */
 	.section .note.netbsd.ident,"a",%note

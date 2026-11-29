@@ -106,42 +106,55 @@ it has been run on the iPad.
 
 `APPLE_A5` sets `MEMORY_DISK_IS_ROOT`, and the kernel's FDT path already reads
 `linux,initrd-start`/`linux,initrd-end` from `/chosen` and hands the range to
-`md_root_setconf()`. The payload builder embeds an FFS image and patches the
-DTB:
+`md_root_setconf()`. `tools/build-a5-ramdisk.sh` runs the whole chain:
 
 ```sh
-python3 tools/make-a5-payload.py --kernel netbsd-APPLE_A5 --dtb ipad2.dtb \
-  --trampoline a5-trampoline.bin --initrd ramdisk-a5.img \
-  --initrd-addr 0x80500000 --dtb-out ipad2-initrd.dtb \
-  --out netbsd-a5-trampoline-ramdisk.bin
+tools/build-a5-ramdisk.sh --dtb ipad2.dtb --test
 ```
 
-The default initrd address is `0x80500000`, above the trampoline scratch at
-`0x80400000` and below the DTB at `0x81000000`; an 8 MB image ends at
-`0x80d00000`. `--dtb-out` decompiles the DTB with `dtc`, adds the two 32-bit
-properties to `/chosen`, and compiles it back (`dtc` is required).
+It builds the `APPLE_A5` kernel, the static userland, the minimal init and a
+10 MB FFS image on the `d13` builder, then calls `make-a5-payload.py` locally.
+`--skip-kernel` reuses `OUT/netbsd-APPLE_A5`.
 
-The image is built with `nbmakefs -t ffs -s 8m -o bsize=4096,fsize=512,version=1`
-and contains `/sbin/init` plus `/dev/console` (`c 0 0`) and `/dev/null`
-(`c 2 2`). The init is a static ARM binary linked at `0x10000`. NetBSD's
-`exec_elf()` requires a NetBSD-branded binary, so the init carries a
+The image contains `/sbin/init`, `sh`, `ls`, `cat`, `echo`, `ps`, `df`,
+`mkdir` and `rm`, all statically linked (`MKPIE=no LDSTATIC=-static`). The
+dynamic loader hangs after mapping libc, so nothing in the image has a
+`NEEDED` entry or a `PT_INTERP`. Sizes are about 1.1 MB for a stock init and
+1.5 MB for `sh`, 8.3 MB in total; the 10 MB image ends at `0x80f00000`, below
+the DTB at `0x81000000`.
+
+`/dev/console` is `c 2 0`, not `c 0 0`: this kernel registers `cons` at cdevsw
+major 2 (`mem` 0, `ctty` 1). Opening major 0 returned a device whose `d_write`
+discarded the data. `/dev/null` is `c 0 2`, `/dev/zero` `c 0 3` and `/dev/tty`
+`c 1 0`.
+
+The init (`tools/a5-ramdisk-init.S`) is a 5 KB static binary linked at
+`0x10000`. It opens `/dev/console` three times, so fds 0-2 are the console,
+writes `ramdisk: root mounted, init running`, and `execve`s `/bin/sh` with
+`-i`. It uses NetBSD/arm's SWI-immediate syscall ABI (`svc #0xa00000 | SYS_*`);
+the Linux `r7` convention returned `ENOSYS`. Like the earlier init it carries a
 `.note.netbsd.ident` note (`namesz 7`, `descsz 4`, type 1) in a `PT_NOTE`
-segment, is linked with a 4 KB `max-page-size`, and has `EI_OSABI =
-ELFOSABI_NETBSD` with the EABI5 `e_flags`; without the note the kernel returns
-`ENOEXEC`.
+segment and is linked with a 4 KB `max-page-size`.
 
-In QEMU the kernel reports:
+The stock NetBSD `/sbin/init` is not in this image yet: under this kernel it
+idles at a `namei` before it opens the console. The minimal init avoids that
+path and reaches the shell.
+
+In QEMU the kernel reports `root on md0a dumps on md0b` and
+`root file system type: ffs`, then:
 
 ```text
-root on md0a dumps on md0b
-root file system type: ffs
+ramdisk: root mounted, init running
+sh: can't access tty; job control turned off
+#
 ```
 
-and `exec /sbin/init` succeeds. The init's banner is not yet visible: its
-`write(2)` to `/dev/console` returns `ENOSYS` in this minimal kernel, so the
-console tty open/write path is the next fix. The root mount itself is verified
-by `tools/test-a5-qemu.py --console`, which now passes on
-`root file system type: ffs`.
+`tools/test-a5-qemu.py --console` captures 2331 bytes, including the banner
+and the prompt, and passes (kernel image SHA-256
+`25b0e26c5a14be676a6e3465e1ec725f0936e45d89424d22d2cfccf662d8f5ca`, payload
+SHA-256 `c5f1117ae1a44de12b7c6924a292829c92510eb48054ee8fa129f005a65fdbb1`).
+The "can't access tty" line is because the init does not create a session or a
+controlling tty; console writes and the shell still work.
 
 ## UART and clock attach ordering
 
@@ -184,7 +197,11 @@ Still emulator-only, and the DTB is K93AP (`iPad2,1`), not the K94AP target.
   manifest's DTB address lies above the image and below the framebuffer
   (`0x9f6fc000`).
 - The initrd payload boots in QEMU to `root on md0a` and
-  `root file system type: ffs`, and `exec /sbin/init` succeeds.
+  `root file system type: ffs`, runs the init, prints the banner and reaches
+  the `# ` shell prompt; `tools/test-a5-qemu.py --console` reports PASS.
+- `tools/build-a5-ramdisk.sh --test` completed with status 0 on the rebuilt
+  10 MB image; the kernel step rebuilt the 2,143,036-byte `netbsd` at
+  `/usr/obj/sys/arch/evbarm/compile/APPLE_A5/netbsd`.
 - Nothing was loaded, executed, or written to a device.
 
 ## Open risks
@@ -197,8 +214,8 @@ Still emulator-only, and the DTB is K93AP (`iPad2,1`), not the K94AP target.
 - The kernel's first bytes assume DRAM at `0x80000000`; the DTB's memory node
   declares `0x80000000 + 0x1f6fc000`, matching the A5.
 - No TODR, no SMP, and the AIC/timer code has still never executed on
-  hardware. The ramdisk root is verified only in QEMU; the init's console
-  output still returns ENOSYS.
+  hardware. The ramdisk root, the console tty and the shell are verified only
+  in QEMU; the stock init still idles in `namei`.
 
 ## The trampoline layout
 
