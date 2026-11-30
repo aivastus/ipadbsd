@@ -119,8 +119,7 @@ apple_a5_wdog_tickle(struct sysmon_wdog *smw)
 	if (sc->sc_period == 0)
 		return EINVAL;
 
-	WDOG_WRITE(sc, A5_WDOG_LOAD, sc->sc_period * A5_WDOG_HZ);
-	apple_a5_wdog_barrier();
+	apple_a5_wdog_arm(sc, sc->sc_period);
 	return 0;
 }
 

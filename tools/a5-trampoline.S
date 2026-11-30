@@ -71,10 +71,20 @@ a5_stage2:
 	mov	r11, r1			@ destination start
 	add	r12, r1, r2		@ destination end
 
+	cmp	r2, #16
+	blo	32f
 3:	ldmia	r0!, {r3-r6}
 	stmia	r1!, {r3-r6}
-	subs	r2, r2, #16
-	bne	3b
+	sub	r2, r2, #16
+	cmp	r2, #16
+	bhs	3b
+32:	cmp	r2, #0
+	beq	33f
+34:	ldrb	r3, [r0], #1
+	strb	r3, [r1], #1
+	subs	r2, r2, #1
+	bne	34b
+33:
 
 	@ make the relocated image visible before entering it
 	mov	r3, r11

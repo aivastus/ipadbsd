@@ -169,6 +169,17 @@ def main():
         tramp = pathlib.Path(args.trampoline).read_bytes()
         if len(tramp) > PARAM_OFFSET:
             die("trampoline is larger than the %#x-byte header" % PARAM_OFFSET)
+        if load_address + image_size > TRAMP_SCRATCH:
+            die(
+                f"relocated kernel ({load_address:#x}-{load_address + image_size:#x}) "
+                f"overlaps trampoline scratch at {TRAMP_SCRATCH:#x}"
+            )
+        if TRAMP_LOAD + KERNEL_OFFSET + image_size > TRAMP_SCRATCH:
+            die(
+                f"staged kernel ({TRAMP_LOAD + KERNEL_OFFSET:#x}-"
+                f"{TRAMP_LOAD + KERNEL_OFFSET + image_size:#x}) "
+                f"overlaps trampoline scratch at {TRAMP_SCRATCH:#x}"
+            )
         payload = bytearray(KERNEL_OFFSET + image_size)
         payload[: len(tramp)] = tramp
         struct.pack_into(

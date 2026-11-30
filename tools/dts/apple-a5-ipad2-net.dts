@@ -3,12 +3,11 @@
 /*
  * Apple A5 (S5L8940X) device tree for the iPad 2,2 (K94AP).
  *
- * This is the minimal bring-up tree plus the two network paths:
- * the SDHCI block at 0x30000000 with the soldered BCM4329, and the
- * DWC2 device controller at 0x06100000.  The OTG PHY and USB complex
- * nodes are present so the addresses and tuning values are recorded;
- * this kernel leaves the PHY in the state iBoot configured for the
- * USB boot.
+ * All on-SoC MMIO peripherals live under soc@30000000 (arm-io ranges
+ * +0x30000000): AIC1 (0x3f200000), UART0 (0x32500000), WDT (0x3f103020),
+ * PMGR SDIO clock gate (0x3f1010b8), SDHCI/SDIO (0x30000000), CLCD
+ * (0x3a104000 / 0x39200000), DWC2 USB OTG (0x36100000), OTG PHY
+ * (0x36000000), and usb-complex (0x3f108000).
  */
 
 / {
@@ -24,15 +23,11 @@
 		#size-cells = <1>;
 
 		/*
-		 * The panel the loader leaves initialized: 768x1024 (portrait,
-		 * camera up and Home at the bottom), 32 bpp, a 3072-byte stride,
-		 * in a 4 MiB carveout just above the RAM the
-		 * memory node declares.  The pixels are a8r8g8b8, which NetBSD's
-		 * simplefb does not name; x8r8g8b8 is the same byte order in
-		 * memory with the alpha byte unused.  The bundle loader paints a
-		 * checkpoint in the lower half of this region before it jumps, and
-		 * the console writes to the top, so a framebuffer console needs no
-		 * display-controller driver of its own.
+		 * The panel iBoot leaves initialized on iPad 2 (K93AP/K94AP):
+		 * 1024x768 landscape scanout, 32 bpp, 4096-byte stride, in a
+		 * 4 MiB carveout just above the RAM the memory node declares.
+		 * NetBSD's simplefb does not name a8r8g8b8; x8r8g8b8 has the
+		 * same byte order in memory with the alpha byte unused.
 		 */
 		framebuffer@9f6fc000 {
 			compatible = "simple-framebuffer";
@@ -42,11 +37,6 @@
 			stride = <4096>;
 			format = "x8r8g8b8";
 		};
-	};
-
-	display-controller@a104000 {
-		compatible = "apple,s5l8940x-clcd";
-		reg = <0xa104000 0x1000>;
 	};
 
 	memory@80000000 {
@@ -101,9 +91,9 @@
 		};
 
 		/*
-		 * SDIO-WIFI clock gate in PMGR.  iBEC resets the peripheral
-		 * clocks it does not use, so this cannot be assumed on, and the
-		 * SDHCI block reads all ones while the gate is closed.
+		 * SDIO-WIFI clock gate in PMGR (0x3f1010b8).  iBEC resets
+		 * peripheral clocks it does not use, so the SDIO host opens
+		 * this gate before probing the BCM4329.
 		 */
 		sdio_ps: sdio-ps@f1010b8 {
 			compatible = "apple,s5l8940x-pmgr-clk-gate";
@@ -133,31 +123,40 @@
 				status = "okay";
 			};
 		};
-	};
 
-	/*
-	 * USB is outside the 0x30000000 simple-bus window.  The DWC2
-	 * block is the peripheral controller; the PHY and USB complex
-	 * are documented here for later power/tuning work.
-	 */
-	usb@6100000 {
-		compatible = "apple,s5l8940x-dwc2", "snps,dwc2";
-		reg = <0x06100000 0x10000>;
-		interrupts = <0 11 4>;
-		dr_mode = "peripheral";
-		status = "okay";
-	};
+		/*
+		 * Display controller (CLCD): window 0 holds layer 0 (+0x44
+		 * base, physical 0x3a104000); window 1 holds the scanline
+		 * counter (+0x54 >> 9, physical 0x39200000).
+		 */
+		display-controller@a104000 {
+			compatible = "apple,s5l8940x-clcd";
+			reg = <0xa104000 0x1000>, <0x9200000 0x1000>;
+		};
 
-	otgphy@6000000 {
-		compatible = "apple,s5l8940x-otgphy";
-		reg = <0x06000000 0x1000>;
-		apple,phy-tune = <0x349 0xf13>;
-		status = "okay";
-	};
+		/*
+		 * USB OTG complex inside arm-io (physical 0x36100000 DWC2,
+		 * 0x36000000 OTG PHY, 0x3f108000 usb-complex).
+		 */
+		usb@6100000 {
+			compatible = "apple,s5l8940x-dwc2", "snps,dwc2";
+			reg = <0x6100000 0x10000>;
+			interrupts = <0 11 4>;
+			dr_mode = "peripheral";
+			status = "okay";
+		};
 
-	usb-complex@f108000 {
-		compatible = "apple,s5l8940x-usb-complex";
-		reg = <0x0f108000 0x1000>;
-		status = "okay";
+		otgphy@6000000 {
+			compatible = "apple,s5l8940x-otgphy";
+			reg = <0x6000000 0x1000>;
+			apple,phy-tune = <0x549 0x2ff3>;
+			status = "okay";
+		};
+
+		usb-complex@f108000 {
+			compatible = "apple,s5l8940x-usb-complex";
+			reg = <0xf108000 0x1000>;
+			status = "okay";
+		};
 	};
 };

@@ -273,10 +273,9 @@ def patch_uart_dtb(src, dst, stub_pa):
 def drop_hw_only_nodes(dtb):
     """Remove nodes for blocks QEMU does not model.
 
-    The A5 CLCD lives at 0xa104000 on the iPad; on virt that address is
-    unmapped, so leaving the node in makes the driver's first register access
-    an external abort.  Strip such nodes through dtc rather than growing a
-    second DTB for the gate.
+    The A5 CLCD lives at 0x3a104000 on the iPad; strip display-controller
+    nodes on QEMU virt through dtc rather than growing a second DTB for the
+    gate.
     """
     dtc = os.environ.get("DTC", "dtc")
     if shutil.which(dtc) is None:

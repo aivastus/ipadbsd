@@ -64,15 +64,17 @@ extern struct bus_space arm_generic_bs_tag;
 /*
  * A5 watchdog.  The 24 MHz counter at 0x3f103020 is the SoC's reset timer;
  * it has no usable interrupt, so it is used for reset and as a sysmon
- * watchdog.  The physical page is mapped in a third devmap slot.
+ * watchdog.  PMGR (0x3f100000) is mapped in a third devmap slot and the
+ * watchdog register bank sits at offset +0x3020 inside it.
  */
 #define	APPLE_A5_WDT_PA		0x3f100000
 #define	APPLE_A5_WDT_VA		(KERNEL_IO_VBASE + 2 * L1_S_SIZE)
+#define	APPLE_A5_WDT_OFF	0x3020
 #define	APPLE_A5_WDT_HZ		24000000
-#define	APPLE_A5_WDT_CTL	0x0c
-#define	APPLE_A5_WDT_LOAD	0x04
-#define	APPLE_A5_WDT_CLR		0x00
-#define	APPLE_A5_WDT_INT	0x08
+#define	APPLE_A5_WDT_CTL	(APPLE_A5_WDT_OFF + 0x0c)
+#define	APPLE_A5_WDT_LOAD	(APPLE_A5_WDT_OFF + 0x04)
+#define	APPLE_A5_WDT_CLR	(APPLE_A5_WDT_OFF + 0x00)
+#define	APPLE_A5_WDT_INT	(APPLE_A5_WDT_OFF + 0x08)
 #define	APPLE_A5_WDT_ENABLE	4
 
 #define	A5_I2C_MTXFIFO		0x00
@@ -451,7 +453,7 @@ apple_a5_platform_devmap(void)
 	static struct pmap_devmap devmap[] = {
 		DEVMAP_ENTRY(KERNEL_IO_VBASE, 0, PAGE_SIZE),
 		DEVMAP_ENTRY(APPLE_A5_I2C_VA, APPLE_A5_I2C_PA, PAGE_SIZE),
-		DEVMAP_ENTRY(APPLE_A5_WDT_VA, APPLE_A5_WDT_PA, PAGE_SIZE),
+		DEVMAP_ENTRY(APPLE_A5_WDT_VA, APPLE_A5_WDT_PA, 0x4000),
 		DEVMAP_ENTRY_END
 	};
 	bus_addr_t uart_base;

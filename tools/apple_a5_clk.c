@@ -27,6 +27,7 @@ __KERNEL_RCSID(0, "$NetBSD$");
 
 #define	A5_PMGR_GATE_TARGET	0x0000000fU
 #define	A5_PMGR_GATE_ACTUAL	0x000000f0U
+#define	A5_PMGR_GATE_AUTO	0x00000100U
 #define	A5_PMGR_GATE_ON		0x0000000fU
 #define	A5_PMGR_GATE_POLLS	1000
 
@@ -117,6 +118,7 @@ apple_a5_clk_attach(device_t parent, device_t self, void *aux)
 
 	aprint_naive("\n");
 	aprint_normal(": PMGR clock gate %s (%s, %#x)\n", name,
+	    val == 0xffffffffU ? "absent" :
 	    (val & A5_PMGR_GATE_ACTUAL) == (A5_PMGR_GATE_ON << 4) ?
 	    "on" : "off", val);
 
@@ -175,18 +177,26 @@ apple_a5_clk_enable(void *priv, struct clk *clk)
 	uint32_t val;
 	int i;
 
+	const uint32_t on_mask =
+	    A5_PMGR_GATE_TARGET | A5_PMGR_GATE_ACTUAL | A5_PMGR_GATE_AUTO;
+	const uint32_t on_val = A5_PMGR_GATE_ON | (A5_PMGR_GATE_ON << 4);
+
 	val = bus_space_read_4(sc->sc_bst, sc->sc_bsh, 0);
-	if ((val & (A5_PMGR_GATE_TARGET | A5_PMGR_GATE_ACTUAL)) ==
-	    (A5_PMGR_GATE_ON | (A5_PMGR_GATE_ON << 4)))
+	if (val == 0xffffffffU)
+		return ENXIO;
+	if ((val & on_mask) == on_val)
 		return 0;
 
 	bus_space_write_4(sc->sc_bst, sc->sc_bsh, 0,
-	    (val & ~A5_PMGR_GATE_TARGET) | A5_PMGR_GATE_ON);
+	    (val & ~(A5_PMGR_GATE_TARGET | A5_PMGR_GATE_AUTO)) |
+	    A5_PMGR_GATE_ON);
 	__asm volatile ("dsb" ::: "memory");
 
 	for (i = 0; i < A5_PMGR_GATE_POLLS; i++) {
 		val = bus_space_read_4(sc->sc_bst, sc->sc_bsh, 0);
-		if ((val & A5_PMGR_GATE_ACTUAL) == (A5_PMGR_GATE_ON << 4))
+		if (val == 0xffffffffU)
+			return ENXIO;
+		if ((val & on_mask) == on_val)
 			return 0;
 		delay(10);
 	}

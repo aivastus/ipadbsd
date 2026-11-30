@@ -307,6 +307,11 @@ apple_a5_sdhc_attach(device_t parent, device_t self, void *aux)
 	clk = fdtbus_clock_get(phandle, "gate");
 	if (clk != NULL) {
 		error = clk_enable(clk);
+		if (error == ENXIO) {
+			aprint_naive("\n");
+			aprint_normal(": SDIO clock gate absent; not attaching\n");
+			return;
+		}
 		if (error != 0) {
 			aprint_error(": couldn't enable SDIO clock: %d\n",
 			    error);

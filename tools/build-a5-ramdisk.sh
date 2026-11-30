@@ -102,6 +102,8 @@ if [ "$SKIP_KERNEL" -eq 0 ]; then
 	# The port's platform glue seeds the entropy pool from /chosen, prefers the
 	# A5 PMU RTC, and falls back to /chosen's timestamp for a synthetic TODR.
 	# maxusers=64 keeps the first fork from exhausting the default table.
+	scp -q "$ROOT/tools/apple_intc.c" \
+		"$D13:$D13_SRC/sys/arch/arm/apple/apple_intc.c"
 	scp -q "$ROOT/tools/apple_a5_platform.c" \
 		"$D13:$D13_SRC/sys/arch/arm/apple/apple_a5_platform.c"
 	scp -q "$ROOT/tools/apple_a5_wdog.c" \
@@ -145,8 +147,13 @@ if [ "$SKIP_KERNEL" -eq 0 ]; then
 			    >> files.apple_a5_boot
 		fi
 		if ! grep -q '^applea5clk\*' APPLE_A5; then
-			printf '%s\n' 'applea5clk* at fdt?' >> APPLE_A5
+			printf '%s\n' 'applea5clk* at fdt? pass 2' >> APPLE_A5
 		fi
+		# Ensure interrupt and clock controllers attach before consumers.
+		sed -i -e 's|^appleintc\*[[:space:]][[:space:]]*at[[:space:]][[:space:]]*fdt?$|appleintc* at fdt? pass 1|' \
+			-e 's|^fclock\*[[:space:]][[:space:]]*at[[:space:]][[:space:]]*fdt?$|fclock* at fdt? pass 1|' \
+			-e 's|^applea5clk\*[[:space:]][[:space:]]*at[[:space:]][[:space:]]*fdt?$|applea5clk* at fdt? pass 2|' \
+			APPLE_A5
 		if ! grep -q 'apple_clcd.c' files.apple_a5_boot; then
 			printf '%s\n' '' '# Apple A5 CLCD: scan out the boot framebuffer' \
 			    'device appleclcd' \
