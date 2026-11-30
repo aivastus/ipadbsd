@@ -1,5 +1,19 @@
 # Release Notes
 
+## v26.11.30.0053 — The loader reads the display controller but stops writing it
+
+**Date:** 2026-11-30
+**Status:** gate PASS; hardware run left a stripe on the next iOS boot.
+
+The A5 device tree puts the CLCD at `0xa104000`, with layer 0's base at
+`+0x44` and the scanned line at `+0x54` (Cascadia moved that base by hand and
+the picture followed).  Writing our buffer address there from the loader did
+take effect, but it also carried over: the next iOS boot briefly scanned our
+framebuffer and showed a column of the loader's text until it repainted, then
+the iPad restarted.  The loader now only *reads* base, position and status for
+its report; re-initialising the display belongs in NetBSD, where a failure
+cannot disturb iOS.
+
 ## v26.11.30.0045 — The panel stops being scanned at the hand-off
 
 **Date:** 2026-11-30

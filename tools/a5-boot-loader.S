@@ -78,33 +78,38 @@ fb_draw:
 	call	fb_setcursor
 	adr	r0, 10f
 	b	11f
-10:	.asciz	"R2="
+10:	.asciz	"B="
+	.balign	4
+11:	call	fb_puts
+	ldr	r0, =0xa104044
+	ldr	r0, [r0]
+	call	fb_hex
+	adr	r0, 10f
+	b	11f
+10:	.asciz	" P="
+	.balign	4
+11:	call	fb_puts
+	ldr	r0, =0xa104054
+	ldr	r0, [r0]
+	call	fb_hex
+	adr	r0, 10f
+	b	11f
+10:	.asciz	"\nS="
+	.balign	4
+11:	call	fb_puts
+	ldr	r0, =0xa104040
+	ldr	r0, [r0]
+	call	fb_hex
+	adr	r0, 10f
+	b	11f
+10:	.asciz	" R2="
 	.balign	4
 11:	call	fb_puts
 	mov	r0, r6
 	call	fb_hex
-	adr	r0, 10f
-	b	11f
-10:	.asciz	" R3="
-	.balign	4
-11:	call	fb_puts
-	mov	r0, r7
-	call	fb_hex
-	adr	r0, 10f
-	b	11f
-10:	.asciz	"\nR0="
-	.balign	4
-11:	call	fb_puts
-	mov	r0, r4
-	call	fb_hex
-	adr	r0, 10f
-	b	11f
-10:	.asciz	" R1="
-	.balign	4
-11:	call	fb_puts
-	mov	r0, r5
-	call	fb_hex
 	pop	{pc}
+
+
 
 
 

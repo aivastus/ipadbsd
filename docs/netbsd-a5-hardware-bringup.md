@@ -266,7 +266,12 @@ first, or its writes went to the wrong framebuffer.
   whole framebuffer red after a five-second hold showed nothing.  The loader's
   frame is the last one the display ever scans, so no output written after the
   jump (genfb included) is visible until NetBSD has a display-controller
-  driver that initialises the panel itself.
+  driver that initialises the panel itself.  The controller is the CLCD at
+  `0xa104000`: layer 0's base is at `+0x44`, the scanned line at `+0x54`, and
+  its clock is behind a `clock-gates` entry in the ADT.  The loader reads those
+  registers for its report but no longer writes them -- a write from the
+  loader was still in effect when iOS next booted, which showed a column of
+  loader text on the iOS screen and ended in a restart.
 - **USB CDC-ACM.**  From `applea5udc0` onward the same messages also reach the
 ## The deadline
 
