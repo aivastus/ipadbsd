@@ -24,8 +24,9 @@
 		#size-cells = <1>;
 
 		/*
-		 * The panel the loader leaves initialized: 1024x768, 32 bpp, a
-		 * 4096-byte stride, in a 4 MiB carveout just above the RAM the
+		 * The panel the loader leaves initialized: 768x1024 (portrait,
+		 * camera up and Home at the bottom), 32 bpp, a 3072-byte stride,
+		 * in a 4 MiB carveout just above the RAM the
 		 * memory node declares.  The pixels are a8r8g8b8, which NetBSD's
 		 * simplefb does not name; x8r8g8b8 is the same byte order in
 		 * memory with the alpha byte unused.  The bundle loader paints a
@@ -41,6 +42,11 @@
 			stride = <4096>;
 			format = "x8r8g8b8";
 		};
+	};
+
+	display-controller@a104000 {
+		compatible = "apple,s5l8940x-clcd";
+		reg = <0xa104000 0x1000>;
 	};
 
 	memory@80000000 {

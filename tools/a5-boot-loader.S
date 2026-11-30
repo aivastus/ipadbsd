@@ -107,6 +107,34 @@ fb_draw:
 11:	call	fb_puts
 	mov	r0, r6
 	call	fb_hex
+	call	fb_regs
+	pop	{pc}
+
+	@ Dump the CLCD block while it is still scanning: 0x00..0x7c, four
+	@ words a line.  This is the state iBEC leaves behind, i.e. the one the
+	@ kernel's display driver has to put back when the panel goes dark at
+	@ the hand-off.  Nothing reads it back any other way without a cable.
+fb_regs:
+	push	{lr}
+	mov	r4, #0
+2:	ldr	r6, =0xa104000
+	ldr	r0, [r6, r4]
+	call	fb_hex
+	adr	r0, 10f
+	b	11f
+10:	.asciz	" "
+	.balign	4
+11:	call	fb_puts
+	add	r4, r4, #4
+	ands	r0, r4, #0x0f
+	bne	3f
+	adr	r0, 10f
+	b	11f
+10:	.asciz	"\n"
+	.balign	4
+11:	call	fb_puts
+3:	cmp	r4, #0x80
+	bne	2b
 	pop	{pc}
 
 
@@ -191,6 +219,10 @@ a5_boot_main:
 6:	str	r2, [r0], #4
 	subs	r1, r1, #1
 	bne	6b
+
+	@ Corner to corner, so one glance says drawing reaches the whole panel
+	@ and not just the top-left block.
+	call	fb_diag
 
 	@ Hold the frame before handing over: the panel freezes on the
 	@ last frame it scanned, so this keeps the report readable and
@@ -314,7 +346,7 @@ fb_next:
 	cmp	r8, #5
 	blt	fb_row
 	add	r4, r4, #18
-	cmp	r4, #992
+	cmp	r4, #1008
 	blt	fb_store
 fb_nl:
 	mov	r4, #0
@@ -331,7 +363,7 @@ fb_block:			@ r0 = x, r1 = y; 3x3 white
 	mov	r4, r0
 	mov	r5, r1
 	ldr	r6, =LOADER_FB_BASE
-	add	r6, r6, r5, lsl #12
+	add	r6, r6, r5, lsl #12		@ y * 4096
 	add	r6, r6, r4, lsl #2
 	mov	r7, #3
 fb_bl_row:
@@ -345,6 +377,20 @@ fb_bl_col:
 	add	r6, r6, #4096
 	subs	r7, r7, #1
 	bne	fb_bl_row
+	pop	{r4-r7, pc}
+
+fb_diag:			@ (0,0) to (1020,765), 3x3 blocks
+	push	{r4-r7, lr}
+	mov	r6, #0
+1:	mov	r4, r6, lsl #2		@ x = 4i
+	mov	r5, r6, lsl #1
+	add	r5, r5, r6			@ y = 3i
+	mov	r0, r4
+	mov	r1, r5
+	call	fb_block
+	add	r6, r6, #1
+	cmp	r6, #256
+	blt	1b
 	pop	{r4-r7, pc}
 
 fb_hex:				@ r0 = value, eight digits

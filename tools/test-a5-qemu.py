@@ -24,7 +24,10 @@ their effect on a real cache cannot be observed here.
 
 import argparse
 import hashlib
+import os
 import pathlib
+import re
+import shutil
 import socket
 import struct
 import subprocess
@@ -220,6 +223,28 @@ def find_framebuffer(dtb_path):
     return None
 
 
+def find_framebuffer_geom(dtb_path):
+    """Return (address, width, height, stride) for a simple-framebuffer."""
+    data = bytearray(pathlib.Path(dtb_path).read_bytes())
+    nodes = fdt_props(data, struct.unpack_from(">I", data, 8)[0],
+                      struct.unpack_from(">I", data, 12)[0])
+    for props in nodes.values():
+        if "compatible" not in props or "width" not in props:
+            continue
+        offset, length = props["compatible"]
+        if b"simple-framebuffer" not in data[offset:offset + length].split(b"\0"):
+            continue
+
+        def u32(name):
+            off, len_ = props.get(name, (0, 0))
+            return struct.unpack_from(">I", data, off)[0] if len_ >= 4 else 0
+
+        reg_offset, _ = props["reg"]
+        addr = struct.unpack_from(">I", data, reg_offset)[0]
+        return addr, u32("width"), u32("height"), u32("stride")
+    return None
+
+
 def patch_uart_dtb(src, dst, stub_pa):
     """Point the console UART's reg at a RAM page; returns the original address."""
     data = bytearray(pathlib.Path(src).read_bytes())
@@ -241,7 +266,78 @@ def patch_uart_dtb(src, dst, stub_pa):
     old = struct.unpack_from(">I", data, reg_offset)[0]
     struct.pack_into(">I", data, reg_offset, stub_pa)
     pathlib.Path(dst).write_bytes(data)
+    drop_hw_only_nodes(dst)
     return old
+
+
+def drop_hw_only_nodes(dtb):
+    """Remove nodes for blocks QEMU does not model.
+
+    The A5 CLCD lives at 0xa104000 on the iPad; on virt that address is
+    unmapped, so leaving the node in makes the driver's first register access
+    an external abort.  Strip such nodes through dtc rather than growing a
+    second DTB for the gate.
+    """
+    dtc = os.environ.get("DTC", "dtc")
+    if shutil.which(dtc) is None:
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        dts = pathlib.Path(tmp) / "stub.dts"
+        subprocess.run([dtc, "-q", "-I", "dtb", "-O", "dts",
+                        "-o", str(dts), str(dtb)], check=True)
+        text = dts.read_text()
+        pruned = re.sub(
+            r"\n\t*(display-controller|clcd)@[0-9a-f]+ \{.*?\n\t*\};", "",
+            text, flags=re.S)
+        if pruned == text:
+            return
+        dts.write_text(pruned)
+        subprocess.run([dtc, "-q", "-I", "dts", "-O", "dtb",
+                        "-o", str(dtb), str(dts)], check=True)
+
+
+def write_shot(dtb_path, out_path, monitor_sock):
+    """Dump the emulated panel to a PNG with QEMU's own pmemsave."""
+    geom = find_framebuffer_geom(dtb_path) if dtb_path else None
+    if geom is None:
+        print("shot: no framebuffer geometry in the DTB")
+        return
+    addr, width, height, stride = geom
+    dump = pathlib.Path("/tmp/a5-qemu-fb.bin")
+    if dump.exists():
+        dump.unlink()
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as mon:
+            mon.settimeout(30)
+            mon.connect(str(monitor_sock))
+            mon.recv(4096)
+            mon.sendall(b"pmemsave 0x%x 0x%x %s\n"
+                        % (addr, stride * height, str(dump).encode()))
+            data = b""
+            while b"(qemu)" not in data:
+                chunk = mon.recv(4096)
+                if not chunk:
+                    break
+                data += chunk
+    except OSError as exc:
+        print(f"shot: monitor failed ({exc})")
+        return
+    if not dump.exists():
+        print("shot: pmemsave wrote nothing")
+        return
+    raw = dump.read_bytes()
+    ppm = pathlib.Path("/tmp/a5-qemu-shot.ppm")
+    body = bytearray()
+    for y in range(height):
+        base = y * stride
+        for x in range(width):
+            o = base + x * 4
+            body += bytes((raw[o + 2], raw[o + 1], raw[o]))
+    ppm.write_bytes(b"P6\n%d %d\n255\n" % (width, height) + bytes(body))
+    out = pathlib.Path(os.path.expanduser(out_path))
+    subprocess.run(["sips", "-s", "format", "png", str(ppm), "--out",
+                    str(out)], check=False, capture_output=True)
+    print(f"shot: {out}")
 
 
 def main():
@@ -268,6 +364,8 @@ def main():
                         help="expect the test image to type 'wdogctl -d' at the "
                              "console and check its status (implies --console)")
     parser.add_argument("--log", help="keep the emulator log here")
+    parser.add_argument("--shot", metavar="PATH",
+                        help="write the framebuffer console to PATH (.png)")
     args = parser.parse_args()
 
     if args.wdog_check:
@@ -313,6 +411,7 @@ def main():
             patched_bundle.write_bytes(image)
             payload_path = patched_bundle
     framebuffer = find_framebuffer(dtb_path) if dtb_path is not None else None
+    monitor_sock = workdir / "monitor.sock"
     log_path = pathlib.Path(args.log) if args.log else workdir / "qemu.log"
     port = free_port()
 
@@ -323,6 +422,7 @@ def main():
         "-gdb", f"tcp:127.0.0.1:{port}", "-S",
         "-device", f"loader,file={payload_path},addr={load:#x},force-raw=on",
         "-device", f"loader,file={harness},addr={HARNESS_LOAD:#x},force-raw=on",
+        "-monitor", f"unix:{monitor_sock},server,nowait",
     ]
     if dtb_path is not None and not args.bundle:
         command += ["-device",
@@ -566,6 +666,8 @@ def main():
                 if nonzero == 0:
                     failure = failure or AssertionError(
                         f"framebuffer at {addr:#x} was never drawn")
+                if args.shot:
+                    write_shot(dtb_path, args.shot, monitor_sock)
     except Exception as exc:  # noqa: BLE001 - report the reason for the failure
         failure = exc
     finally:

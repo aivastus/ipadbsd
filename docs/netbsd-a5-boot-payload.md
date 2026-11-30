@@ -98,6 +98,22 @@ with the ARM boot registers. For NetBSD the same three slots would hold
 `netbsd-a5.bin`, the FFS ramdisk image, and `ipad2.dtb`, with the kernel
 destination and entry set to `0x80000040`.
 
+### Triggering `kloader` on the iPad
+
+`kloader` arms on the iOS sleep transition, not on the command returning, so the
+device has to actually go to sleep:
+
+- **Unplug the dock/USB cable first.** An iPad connected to USB, even while the
+  shell is over Wi-Fi, keeps a power assertion and never deep-sleeps, so the
+  screen stays lit and `kloader` waits forever. This is the usual cause of "the
+  screen doesn't sleep" and it looks like a hung loader.
+- Run `kloader` in the foreground; a backgrounded one is killed with the SSH
+  session:
+  `cd /usr/local/cascadia && ./kloader /var/cascadia/kernelcache`
+- Press the top **power** button once. The screen going dark *is* the trigger;
+  do not wait for the auto-lock timer.
+- Press **Home** to wake into the payload.
+
 Every part of that after "the files are produced" is untested here: the staging
 loader's address handling, whether it relocates or copies, how it passes `r2`,
 and whether `iBEC` leaves the AIC and UART in the state NetBSD expects. None of

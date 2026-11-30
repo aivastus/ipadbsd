@@ -106,6 +106,8 @@ if [ "$SKIP_KERNEL" -eq 0 ]; then
 		"$D13:$D13_SRC/sys/arch/arm/apple/apple_a5_platform.c"
 	scp -q "$ROOT/tools/apple_a5_wdog.c" \
 		"$D13:$D13_SRC/sys/arch/arm/apple/apple_a5_wdog.c"
+	scp -q "$ROOT/tools/apple_clcd.c" \
+		"$D13:$D13_SRC/sys/arch/arm/apple/apple_clcd.c"
 	scp -q "$ROOT/tools/apple_a5_sdhc.c" \
 		"$ROOT/tools/apple_a5_clk.c" \
 		"$ROOT/tools/apple_a5_udc.c" \
@@ -144,6 +146,16 @@ if [ "$SKIP_KERNEL" -eq 0 ]; then
 		fi
 		if ! grep -q '^applea5clk\*' APPLE_A5; then
 			printf '%s\n' 'applea5clk* at fdt?' >> APPLE_A5
+		fi
+		if ! grep -q 'apple_clcd.c' files.apple_a5_boot; then
+			printf '%s\n' '' '# Apple A5 CLCD: scan out the boot framebuffer' \
+			    'device appleclcd' \
+			    'attach appleclcd at fdt with apple_clcd' \
+			    'file arch/arm/apple/apple_clcd.c apple_clcd' \
+			    >> files.apple_a5_boot
+		fi
+		if ! grep -q '^appleclcd\*' APPLE_A5; then
+			printf '%s\n' 'appleclcd* at fdt?' >> APPLE_A5
 		fi
 		if ! grep -q 'apple_a5_udc.c' files.apple_a5_boot; then
 			printf '%s\n' '' '# Apple A5 DWC2 device-mode CDC-ECM' \
