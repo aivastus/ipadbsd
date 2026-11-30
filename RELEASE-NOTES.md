@@ -1,5 +1,21 @@
 # Release Notes
 
+## v26.11.30.0045 — The panel stops being scanned at the hand-off
+
+**Date:** 2026-11-30
+**Status:** gate PASS; hardware probe answered.
+
+The loader now paints the whole framebuffer red after its hold, immediately
+before jumping.  On the iPad the screen stayed on the loader's two-line report
+and then the device reset, so the red was never scanned: the display stops
+being driven at the hand-off, and the loader's frame is the last one it shows.
+
+That result also settles the framebuffer console.  The `/chosen` fix makes
+`genfb0` and `wsdisplay0` attach in QEMU, but `simple-framebuffer` only writes
+memory; on hardware that memory is no longer being scanned.  A panel console
+on the iPad needs a display-controller driver that programs the panel, not
+just a framebuffer node.
+
 ## v26.11.30.0040 — The panel becomes the kernel's console
 
 **Date:** 2026-11-30

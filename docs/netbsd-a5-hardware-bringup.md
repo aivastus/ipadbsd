@@ -257,11 +257,16 @@ first, or its writes went to the wrong framebuffer.
   lines are drawn within the first milliseconds and the loader then holds the
   frame for about five seconds: the panel stops scanning shortly after the
   hand-off, so anything drawn later is never shown.
-- **The framebuffer console.**  NetBSD's `arm_simplefb` only looks for a
-  `simple-framebuffer` node under `/chosen`, and `/chosen` needs
-  `#address-cells`/`#size-cells` for its `reg` to decode.  With both in place
-  the kernel reports `genfb0 at simplebus2` and `wsdisplay0 at genfb0:
-  console`, clears the panel and draws its messages from the top.
+- **The framebuffer console, and why the panel stops.**  NetBSD's
+  `arm_simplefb` only looks for a `simple-framebuffer` node under `/chosen`,
+  and `/chosen` needs `#address-cells`/`#size-cells` for its `reg` to decode.
+  With both in place the kernel reports `genfb0 at simplebus2` and
+  `wsdisplay0 at genfb0: console` and draws to the panel -- in QEMU.  On the
+  iPad the panel is not scanned after the hand-off: a probe that repainted the
+  whole framebuffer red after a five-second hold showed nothing.  The loader's
+  frame is the last one the display ever scans, so no output written after the
+  jump (genfb included) is visible until NetBSD has a display-controller
+  driver that initialises the panel itself.
 - **USB CDC-ACM.**  From `applea5udc0` onward the same messages also reach the
 ## The deadline
 
