@@ -73,31 +73,12 @@ m_banner:
 	.balign	4
 fb_draw:
 	push	{lr}
-	mov	r0, #24
-	mov	r1, #24
+	mov	r0, #8
+	mov	r1, #0
 	call	fb_setcursor
 	adr	r0, 10f
 	b	11f
-10:	.asciz	"A5BOOT NETBSD\n"
-	.balign	4
-11:	call	fb_puts
-	adr	r0, 10f
-	b	11f
-10:	.asciz	"R0="
-	.balign	4
-11:	call	fb_puts
-	mov	r0, r4
-	call	fb_hex
-	adr	r0, 10f
-	b	11f
-10:	.asciz	" R1="
-	.balign	4
-11:	call	fb_puts
-	mov	r0, r5
-	call	fb_hex
-	adr	r0, 10f
-	b	11f
-10:	.asciz	"\nR2="
+10:	.asciz	"R2="
 	.balign	4
 11:	call	fb_puts
 	mov	r0, r6
@@ -111,24 +92,21 @@ fb_draw:
 	call	fb_hex
 	adr	r0, 10f
 	b	11f
-10:	.asciz	"\nCPSR="
+10:	.asciz	"\nR0="
 	.balign	4
 11:	call	fb_puts
-	mov	r0, r8
+	mov	r0, r4
 	call	fb_hex
 	adr	r0, 10f
 	b	11f
-10:	.asciz	" SCTLR="
+10:	.asciz	" R1="
 	.balign	4
 11:	call	fb_puts
-	mov	r0, r9
+	mov	r0, r5
 	call	fb_hex
-	adr	r0, 10f
-	b	11f
-10:	.asciz	"\nJMP 80008000\n"
-	.balign	4
-11:	call	fb_puts
 	pop	{pc}
+
+
 
 
 	.balign	4
@@ -136,12 +114,16 @@ a5_boot_main:
 	cpsid	if
 	ldr	sp, =LOADER_STACK_TOP
 	@ Capture what iBEC handed over.  r4-r9 keep it across the drawing:
-	@ every fb_ routine saves and restores them.
+	@ every fb_ routine saves and restores them.  cpsid alone leaves the
+	@ mode iBEC was in (HYP/Monitor), so force SVC with IRQ and FIQ masked
+	@ as well: the kernel wants SVC, and a late interrupt from iBEC's
+	@ handler must not land in the middle of the drawing.
+	mrs	r8, cpsr
+	msr	cpsr_c, #0xd3
 	mov	r4, r0
 	mov	r5, r1
 	mov	r6, r2
 	mov	r7, r3
-	mrs	r8, cpsr
 	mrc	p15, 0, r9, c1, c0, 0
 
 	@ The trampoline, its cache maintenance and NetBSD all assume the MMU and
@@ -182,6 +164,11 @@ a5_boot_main:
 	str	r1, [r0, #0x0c]
 	dsb
 
+	@ Report before anything slow: the panel only scans one more
+	@ frame after the hand-off, so the text has to be in DRAM within
+	@ the first milliseconds.
+	call	fb_draw
+
 	adr	r0, m_banner			@ adr, not ldr =sym: no relocation
 	call	puts
 
@@ -200,7 +187,12 @@ a5_boot_main:
 	subs	r1, r1, #1
 	bne	6b
 
-	call	fb_draw
+	@ Hold the frame before handing over: the panel freezes on the
+	@ last frame it scanned, so this keeps the report readable and
+	@ separates loader output from whatever the kernel does next.
+	ldr	r0, =0x20000000
+7:	subs	r0, r0, #1
+	bne	7b
 
 	@ ARM boot registers for the trampoline: r0 = 0, r1 = ~0, r2 = DTB.
 	mov	r0, #0
@@ -306,10 +298,9 @@ fb_bit:
 	beq	fb_next
 	rsb	r0, r10, #2
 	add	r0, r0, r0, lsl #1		@ *3
-	lsl	r0, r0, #1			@ *6
 	add	r0, r0, r4
 	add	r1, r5, r8, lsl #1
-	add	r1, r1, r8, lsl #2		@ row * 6
+	add	r1, r1, r8			@ row * 3
 	call	fb_block
 fb_next:
 	subs	r10, r10, #1
@@ -317,12 +308,12 @@ fb_next:
 	add	r8, r8, #1
 	cmp	r8, #5
 	blt	fb_row
-	add	r4, r4, #36
-	cmp	r4, #988
+	add	r4, r4, #18
+	cmp	r4, #992
 	blt	fb_store
 fb_nl:
 	mov	r4, #0
-	add	r5, r5, #48
+	add	r5, r5, #24
 fb_store:
 	adr	r6, m_fb_x
 	str	r4, [r6]
@@ -330,16 +321,16 @@ fb_store:
 fb_ret:
 	pop	{r4-r11, pc}
 
-fb_block:			@ r0 = x, r1 = y; 6x6 white
+fb_block:			@ r0 = x, r1 = y; 3x3 white
 	push	{r4-r7, lr}
 	mov	r4, r0
 	mov	r5, r1
 	ldr	r6, =LOADER_FB_BASE
 	add	r6, r6, r5, lsl #12
 	add	r6, r6, r4, lsl #2
-	mov	r7, #6
+	mov	r7, #3
 fb_bl_row:
-	mov	r0, #6
+	mov	r0, #3
 	mov	r1, r6
 	ldr	r2, =0x00ffffff
 fb_bl_col:

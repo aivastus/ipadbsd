@@ -1,5 +1,32 @@
 # Release Notes
 
+## v26.11.30.0040 — The panel becomes the kernel's console
+
+**Date:** 2026-11-30
+**Status:** the bundle gate PASSes and the QEMU boot reaches `wsdisplay0` and
+the ramdisk shell; on hardware the bundle still resets about 45 seconds after
+the hand-off and no kernel text has been seen.
+
+The device tree carried its `simple-framebuffer` node at the root, but
+NetBSD's `arm_simplefb` only searches `/chosen`, so genfb never attached and
+the kernel had no console without the 30-pin UART.  The node now sits under
+`/chosen`, and `/chosen` gained `#address-cells`/`#size-cells` so its `reg`
+decodes.  The QEMU boot now prints
+
+```
+genfb0 at simplebus2: Simple Framebuffer (1024x768 32-bpp @ 0x9f6fc000)
+wsdisplay0 at genfb0: console (default, vt100 emulation)
+```
+
+and continues to the ramdisk shell.
+
+The loader report is now two short lines in a half-size font -- `R2`/`R3`
+first, then `R0`/`R1` -- painted before the teal fill and the UART banner,
+because the panel only scans one more frame after the hand-off.  It then holds
+that frame for about five seconds before jumping, which also makes the text
+photographable.  The gate samples the framebuffer during the hold, since the
+kernel clears the screen as soon as `genfb` attaches.
+
 ## v26.11.29.2358 — The loader writes where it is on the glass
 
 **Date:** 2026-11-29

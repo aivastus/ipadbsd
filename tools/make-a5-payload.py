@@ -117,7 +117,11 @@ def patch_initrd_dtb(src, dst, start, end, bootargs=None):
         )
         if bootargs:
             props += f'\n{indent}bootargs = "{dts_string(bootargs)}";'
-        dts.write_text(text[:close] + props + text[close:])
+        # Properties must precede subnodes in a DTS node, and /chosen
+        # now has the simple-framebuffer child, so insert right after
+        # the opening brace instead of before the closing one.
+        cut = match.end()
+        dts.write_text(text[:cut] + props + text[cut:])
         subprocess.run(
             [dtc, "-q", "-I", "dts", "-O", "dtb", "-o", str(dst), str(dts)],
             check=True,

@@ -245,30 +245,24 @@ that need no cable:
 dark teal (`0x00008080`, `x8r8g8b8`) before it jumps.  A changed screen means
 the bundle ran; an unchanged one means it was not loaded, or the loader died
 first, or its writes went to the wrong framebuffer.
-- **Text on the glass.**  At the top left it prints five lines in white:
+- **Text on the glass.**  At the top left it prints two lines in white, in a
+5x7 font at 3x3 pixels a dot:
 
   ```text
-  A5BOOT NETBSD
-  R0=... R1=...
   R2=... R3=...
-  CPSR=... SCTLR=...
-  JMP 80008000
+  R0=... R1=...
   ```
 
-  Those are what iBEC handed over, before the loader touched anything.  If the
-  kernel dies before its own console, the lines stay on screen and are the only
-  register-level view available without the UART.
-- **The framebuffer console.**  From `wsdisplay0` onward the kernel draws its
-messages at the top of the panel, above the teal area.
+  Those are what iBEC handed over, before the loader touched anything.  The
+  lines are drawn within the first milliseconds and the loader then holds the
+  frame for about five seconds: the panel stops scanning shortly after the
+  hand-off, so anything drawn later is never shown.
+- **The framebuffer console.**  NetBSD's `arm_simplefb` only looks for a
+  `simple-framebuffer` node under `/chosen`, and `/chosen` needs
+  `#address-cells`/`#size-cells` for its `reg` to decode.  With both in place
+  the kernel reports `genfb0 at simplebus2` and `wsdisplay0 at genfb0:
+  console`, clears the panel and draws its messages from the top.
 - **USB CDC-ACM.**  From `applea5udc0` onward the same messages also reach the
-host: `/dev/cu.usbmodem*` on macOS, `/dev/ttyACM0` on Linux.  Everything
-before that attach, the loader banner included, is on the UART only.
-
-So teal and nothing else means the loader ran and the kernel never reached
-`genfb`; teal plus text means it is booting, and the last line is where it
-stopped.  The 120-second deadline still returns the iPad to iOS, and the ACM
-console cannot accept typing (see above), so the first run is observe-only.
-
 ## The deadline
 
 The kernel arms a 120-second watchdog deadline at attach and nothing pets it,

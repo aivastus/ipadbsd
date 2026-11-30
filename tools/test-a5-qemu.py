@@ -443,6 +443,7 @@ def main():
             marker = b"ramdisk: root mounted"
             prompt = b"# "
             marker_end = None
+            fb_early = None
             started = time.monotonic()
             last_byte = started
             rsp.send_only("c")
@@ -456,6 +457,30 @@ def main():
                 if "watch" not in reply:
                     pc = rsp.regs()[15]
                     print(f"  {time.monotonic() - started:5.2f}s pc={pc:#x}")
+                    # The loader paints its report and then holds the frame
+                    # before the hand-off, so sample the panel here: once the
+                    # kernel's simplefb attaches it clears the screen.
+                    if fb_early is None and framebuffer is not None:
+                        faddr, fsize = framebuffer
+                        try:
+                            rsp.cmd("Qqemu.PhyMemMode:1")
+                            fb_early = rsp.read(faddr, min(fsize, 0x8000),
+                                                chunk=0x1000)
+                        except (socket.timeout, RuntimeError):
+                            fb_early = None
+                        finally:
+                            try:
+                                rsp.cmd("Qqemu.PhyMemMode:0")
+                            except (socket.timeout, RuntimeError):
+                                pass
+                        if fb_early is not None:
+                            words = struct.unpack(
+                                f"<{len(fb_early) // 4}I", fb_early)
+                            drawn = sum(1 for word in words if word)
+                            print(f"  early framebuffer sample: {drawn} "
+                                  f"non-zero words")
+                            if drawn == 0:
+                                fb_early = None
                     rsp.send_only("c")
                     continue
                 # The watchpoint traps before the store executes.  Step over
@@ -519,10 +544,13 @@ def main():
             # The kernel maps the panel into its own I/O window, so a
             # virtual-mode read of the physical address would fault.  QEMU
             # has a physical-memory mode for the gdb stub.
-            pixels = None
+            pixels = fb_early
             try:
-                rsp.cmd("Qqemu.PhyMemMode:1")
-                pixels = rsp.read(addr, sample, chunk=0x1000)
+                if pixels is None:
+                    rsp.cmd("Qqemu.PhyMemMode:1")
+                    pixels = rsp.read(addr, sample, chunk=0x1000)
+                else:
+                    print("framebuffer: sampled while the loader held the frame")
             except (socket.timeout, RuntimeError) as exc:
                 print(f"framebuffer {addr:#x}: not readable ({exc})")
             finally:
