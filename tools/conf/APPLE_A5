@@ -10,6 +10,7 @@ include "arch/evbarm/conf/std.apple_a5"
 include "arch/evbarm/conf/files.apple_a5_boot"
 
 options 	SOC_APPLE_A5
+options 	MULTIPROCESSOR
 options 	MEMORY_DISK_IS_ROOT
 maxusers 64
 
@@ -32,6 +33,7 @@ file-system FFS
 file-system PTYFS
 pseudo-device pty
 applea5wdog* at fdt?
+applea5rtc* at fdt?
 sdhc* at fdt?
 sdmmc* at sdmmcbus?
 bwfm* at sdmmc?

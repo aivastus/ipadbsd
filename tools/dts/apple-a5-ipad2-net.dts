@@ -54,12 +54,23 @@
 			compatible = "arm,cortex-a9";
 			reg = <0x900>;
 		};
+
+		cpu1: cpu@901 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a9";
+			reg = <0x901>;
+		};
 	};
 
 	refclk24mhz: refclk24mhz {
 		compatible = "fixed-clock";
 		#clock-cells = <0>;
 		clock-frequency = <24000000>;
+	};
+
+	pmu_rtc: pmu-rtc {
+		compatible = "apple,d1946-rtc";
+		status = "okay";
 	};
 
 	soc@30000000 {

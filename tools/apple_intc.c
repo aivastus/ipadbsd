@@ -183,6 +183,7 @@ static struct apple_intc_softc *intc_softc;
 	bus_space_write_4((sc)->sc_bst, (sc)->sc_bsh, (reg), (val))
 
 #ifndef __aarch64__
+static u_int	apple_intc_counts_per_hz;
 static void	apple_intc_timer_disarm(struct apple_intc_softc *, u_int);
 static void	apple_intc_timer_arm_delta(struct apple_intc_softc *, u_int,
 		    uint32_t);
@@ -236,7 +237,24 @@ apple_intc_cpu_init(struct pic_softc *pic, struct cpu_info *ci)
 	struct apple_intc_softc * const sc = PICTOSOFTC(pic);
 	const u_int cpuno = cpu_index(ci);
 
+#ifndef __aarch64__
+	KASSERT(cpuno < AIC_A5_NCPUS);
+	sc->sc_cpuid[cpuno] = cpuno;
+	AIC_WRITE(sc, AIC_CPU_IPI_ACK(cpuno), AIC_IPI_SELF | AIC_IPI_OTHER);
+	AIC_WRITE(sc, AIC_CPU_IPI_MASK_CLR(cpuno), ~0U);
+	if (cpuno == 0) {
+		AIC_WRITE(sc, AIC_IPI_ACK, AIC_IPI_SELF | AIC_IPI_OTHER);
+		AIC_WRITE(sc, AIC_IPI_MASK_CLR, AIC_IPI_SELF | AIC_IPI_OTHER);
+	} else if (atomic_load_acquire(&sc->sc_timer_started)) {
+		AIC_WRITE(sc, AIC_CPU_TMR_CTL(cpuno), AIC_TMR_CTL_IBOOT);
+		apple_intc_timer_arm_delta(sc, cpuno, apple_intc_counts_per_hz);
+	} else {
+		apple_intc_timer_disarm(sc, cpuno);
+	}
+	dsb(sy);
+#else
 	sc->sc_cpuid[cpuno] = AIC_READ(sc, AIC_WHOAMI);
+#endif
 }
 
 static const struct pic_ops apple_intc_picops = {
@@ -318,8 +336,18 @@ apple_intc_local_ipi_send(struct pic_softc *pic, const kcpuset_t *kcp, u_long ip
 	struct apple_intc_softc * const sc = pc->pc_sc;
 	const u_int target = sc->sc_cpuid[pc->pc_cpuid];
 
+	membar_release();
 	atomic_or_32(&pc->pc_ipimask, __BIT(ipi));
+#ifndef __aarch64__
+	dsb(sy);
+	const u_int self = sc->sc_cpuid[cpu_index(curcpu())];
+	AIC_WRITE(sc, AIC_IPI_SEND,
+	    target == self ? AIC_IPI_SELF : __BIT(target));
+	dsb(sy);
+	__asm volatile("sev" ::: "memory");
+#else
 	AIC_WRITE(sc, AIC_IPI_SEND, __BIT(target));
+#endif
 }
 #endif /* MULTIPROCESSOR */
 
@@ -470,6 +498,7 @@ apple_intc_irq_handler(void *frame)
 				    AIC_IPI_SELF | AIC_IPI_OTHER);
 			AIC_WRITE(sc, AIC_CPU_IPI_ACK(cpuno),
 			    AIC_IPI_SELF | AIC_IPI_OTHER);
+			dsb(sy);
 			if (is == NULL) {
 				AIC_WRITE(sc, AIC_CPU_IPI_MASK_SET(cpuno), ~0U);
 				continue;
@@ -575,40 +604,58 @@ apple_intc_ipi_handler(void *priv)
 	struct apple_intc_softc * const sc = pc->pc_sc;
 	uint32_t ipimask, bit;
 
+#ifdef __aarch64__
 	AIC_WRITE(sc, AIC_IPI_MASK_CLR, AIC_IPI_OTHER);
-	ipimask = atomic_swap_32(&pc->pc_ipimask, 0);
+#endif
+	for (;;) {
+		ipimask = atomic_swap_32(&pc->pc_ipimask, 0);
+		membar_acquire();
 
-	while ((bit = ffs(ipimask)) > 0) {
-		const u_int ipi = bit - 1;
+		while ((bit = ffs(ipimask)) > 0) {
+			const u_int ipi = bit - 1;
 
-		switch (ipi) {
-		case IPI_AST:
-			pic_ipi_ast(priv);
-			break;
-		case IPI_NOP:
-			pic_ipi_nop(priv);
-			break;
+			switch (ipi) {
+			case IPI_AST:
+				pic_ipi_ast(priv);
+				break;
+			case IPI_NOP:
+				pic_ipi_nop(priv);
+				break;
 #ifdef __HAVE_PREEMPTION
-		case IPI_KPREEMPT:
-			pic_ipi_kpreempt(priv);
-			break;
+			case IPI_KPREEMPT:
+				pic_ipi_kpreempt(priv);
+				break;
 #endif
-		case IPI_XCALL:
-			pic_ipi_xcall(priv);
-			break;
-		case IPI_GENERIC:
-			pic_ipi_generic(priv);
-			break;
-		case IPI_SHOOTDOWN:
-			pic_ipi_shootdown(priv);
-			break;
+			case IPI_XCALL:
+				pic_ipi_xcall(priv);
+				break;
+			case IPI_GENERIC:
+				pic_ipi_generic(priv);
+				break;
+			case IPI_SHOOTDOWN:
+				pic_ipi_shootdown(priv);
+				break;
 #ifdef DDB
-		case IPI_DDB:
-			pic_ipi_ddb(priv);
-			break;
+			case IPI_DDB:
+				pic_ipi_ddb(priv);
+				break;
 #endif
+			}
+			ipimask &= ~__BIT(ipi);
 		}
-		ipimask &= ~__BIT(ipi);
+
+#ifndef __aarch64__
+		if (pc->pc_cpuid == 0)
+			AIC_WRITE(sc, AIC_IPI_MASK_CLR,
+			    AIC_IPI_SELF | AIC_IPI_OTHER);
+		AIC_WRITE(sc, AIC_CPU_IPI_MASK_CLR(pc->pc_cpuid),
+		    AIC_IPI_SELF | AIC_IPI_OTHER);
+		dsb(sy);
+		if (atomic_load_relaxed(&pc->pc_ipimask) == 0)
+			break;
+#else
+		break;
+#endif
 	}
 
 	return 1;
@@ -631,8 +678,6 @@ static struct timecounter apple_intc_timecounter = {
 	.tc_name = "apple-aic-timer",
 	.tc_quality = 400,
 };
-
-static u_int apple_intc_counts_per_hz;
 
 static void
 apple_intc_timer_disarm(struct apple_intc_softc *sc, u_int cpuno)
@@ -732,30 +777,37 @@ void
 apple_intc_timer_init(void)
 {
 	struct apple_intc_softc * const sc = intc_softc;
-	struct pic_softc *pic;
-	void *ih;
+	CPU_INFO_ITERATOR cii;
+	struct cpu_info *ci;
 
 	if (sc == NULL)
 		panic("apple_intc_timer_init: AIC not attached");
-	pic = &sc->sc_pc[0].pc_pic;
 
 	apple_intc_counts_per_hz = AIC_TMR_HZ / hz;
 	apple_intc_timecounter.tc_priv = sc;
 	tc_init(&apple_intc_timecounter);
 
 	/*
-	 * Establish the per-CPU timer source at IPL_CLOCK with arg == NULL
-	 * so pic_dispatch() passes the interrupt clockframe to
+	 * Establish the per-CPU timer source on every CPU at IPL_CLOCK with
+	 * arg == NULL so pic_dispatch() passes the interrupt clockframe to
 	 * apple_intc_timer_intr().
 	 */
-	ih = intr_establish_xname(pic->pic_irqbase + LOCALPIC_SOURCE_TIMER,
-	    IPL_CLOCK, IST_LEVEL | IST_MPSAFE, apple_intc_timer_intr,
-	    NULL, "aic-timer");
-	if (ih == NULL)
-		panic("apple_intc_timer_init: failed to establish AIC timer IRQ");
+	for (CPU_INFO_FOREACH(cii, ci)) {
+		const cpuid_t cpuno = cpu_index(ci);
+		struct pic_softc * const pic = &sc->sc_pc[cpuno].pc_pic;
+		void *ih;
+
+		ih = intr_establish_xname(
+		    pic->pic_irqbase + LOCALPIC_SOURCE_TIMER,
+		    IPL_CLOCK, IST_LEVEL | IST_MPSAFE, apple_intc_timer_intr,
+		    NULL, "aic-timer");
+		if (ih == NULL)
+			panic("apple_intc_timer_init: failed to establish "
+			    "AIC timer IRQ for cpu%lu", cpuno);
+	}
 
 	AIC_WRITE(sc, AIC_CPU_TMR_CTL(0), AIC_TMR_CTL_IBOOT);
-	sc->sc_timer_started = true;
+	atomic_store_release(&sc->sc_timer_started, true);
 
 	aprint_normal("apple_a5: 24 MHz AIC timer, %d Hz tick\n", hz);
 
@@ -795,7 +847,12 @@ apple_intc_attach(device_t parent, device_t self, void *aux)
 
 	sc->sc_dev = self;
 	sc->sc_bst = faa->faa_bst;
+#ifndef __aarch64__
+	if (bus_space_map(sc->sc_bst, addr, size, BUS_SPACE_MAP_NONPOSTED,
+	    &sc->sc_bsh) != 0) {
+#else
 	if (bus_space_map(sc->sc_bst, addr, size, 0, &sc->sc_bsh) != 0) {
+#endif
 		aprint_error(": couldn't map registers\n");
 		return;
 	}
@@ -839,8 +896,9 @@ apple_intc_attach(device_t parent, device_t self, void *aux)
 
 	KASSERT(ncpu != 0);
 #if defined(MULTIPROCESSOR) && !defined(__aarch64__)
-	if (ncpu > 1)
-		panic("apple_intc: 32-bit AIC1 MULTIPROCESSOR not supported");
+	if (ncpu > AIC_A5_NCPUS)
+		panic("apple_intc: 32-bit AIC1 supports at most %u CPUs",
+		    AIC_A5_NCPUS);
 #endif
 	sc->sc_cpuid = kmem_zalloc(sizeof(*sc->sc_cpuid) * ncpu, KM_SLEEP);
 	sc->sc_pc = kmem_zalloc(sizeof(*sc->sc_pc) * ncpu, KM_SLEEP);
@@ -854,6 +912,9 @@ apple_intc_attach(device_t parent, device_t self, void *aux)
 
 		pc->pc_sc = sc;
 		pc->pc_cpuid = cpuno;
+#ifndef __aarch64__
+		sc->sc_cpuid[cpuno] = cpuno;
+#endif
 
 #ifdef MULTIPROCESSOR
 		pic->pic_cpus = ci->ci_kcpuset;

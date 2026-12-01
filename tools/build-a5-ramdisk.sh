@@ -20,7 +20,7 @@
 #   TOOLDIR       cross toolchain on the builder (default: first tooldir.*)
 #   OUT           output directory (default build/a5)
 #   DTB           board DTB (default: artifacts/ipad2.dtb or ipad2.dtb)
-#   SIZE          FFS image size (default 24m; must fit below 0x82000000)
+#   SIZE          FFS image size (default 26m; must fit below 0x82000000)
 #   JOBS          make -j value (default 12)
 set -eu
 
@@ -113,106 +113,17 @@ if [ "$SKIP_KERNEL" -eq 0 ]; then
 	scp -q "$ROOT/tools/apple_a5_sdhc.c" \
 		"$ROOT/tools/apple_a5_clk.c" \
 		"$ROOT/tools/apple_a5_udc.c" \
+		"$ROOT/tools/apple_a5_rtc.c" \
+		"$ROOT/tools/apple_a5_mpstart.S" \
 		"$ROOT/tools/apple_a5_pmu.h" \
 		"$D13:$D13_SRC/sys/arch/arm/apple/"
+	scp -q "$ROOT/tools/conf/APPLE_A5" \
+		"$ROOT/tools/conf/files.apple_a5_boot" \
+		"$ROOT/tools/conf/std.apple_a5" \
+		"$D13:$D13_SRC/sys/arch/evbarm/conf/"
 	scp -q "$ROOT/tools/patch-apple-a5-net.py" "$D13:/tmp/"
-	ssh_d13 "cd $D13_SRC/sys/arch/evbarm/conf &&
-		if grep -q '^maxusers' APPLE_A5; then
-			sed -i 's/^maxusers.*/maxusers 64/' APPLE_A5
-		else
-			echo 'maxusers 64' >> APPLE_A5
-		fi
-		if ! grep -q 'apple_a5_wdog.c' files.apple_a5_boot; then
-			printf '%s\n' '' '# Apple A5 watchdog' \
-			    'device applea5wdog: sysmon_wdog' \
-			    'attach applea5wdog at fdt with apple_a5_wdog' \
-			    'file arch/arm/apple/apple_a5_wdog.c apple_a5_wdog' \
-			    >> files.apple_a5_boot
-		fi
-		if ! grep -q '^applea5wdog' APPLE_A5; then
-			printf '%s\n' 'applea5wdog* at fdt?' >> APPLE_A5
-		fi
+	ssh_d13 "set -eu
 		python3 /tmp/patch-apple-a5-net.py --src $D13_SRC
-		if ! grep -q 'apple_a5_sdhc.c' files.apple_a5_boot; then
-			printf '%s\n' '' '# Apple A5 SDIO' \
-			    'attach sdhc at fdt with apple_a5_sdhc' \
-			    'file arch/arm/apple/apple_a5_sdhc.c apple_a5_sdhc' \
-			    >> files.apple_a5_boot
-		fi
-		if ! grep -q 'apple_a5_clk.c' files.apple_a5_boot; then
-			printf '%s\n' '' '# Apple A5 PMGR clock gate' \
-			    'device applea5clk: clk' \
-			    'attach applea5clk at fdt with apple_a5_clk' \
-			    'file arch/arm/apple/apple_a5_clk.c applea5clk' \
-			    >> files.apple_a5_boot
-		fi
-		if ! grep -q '^applea5clk\*' APPLE_A5; then
-			printf '%s\n' 'applea5clk* at fdt? pass 2' >> APPLE_A5
-		fi
-		# Ensure interrupt and clock controllers attach before consumers.
-		sed -i -e 's|^appleintc\*[[:space:]][[:space:]]*at[[:space:]][[:space:]]*fdt?$|appleintc* at fdt? pass 1|' \
-			-e 's|^fclock\*[[:space:]][[:space:]]*at[[:space:]][[:space:]]*fdt?$|fclock* at fdt? pass 1|' \
-			-e 's|^applea5clk\*[[:space:]][[:space:]]*at[[:space:]][[:space:]]*fdt?$|applea5clk* at fdt? pass 2|' \
-			APPLE_A5
-		if ! grep -q 'apple_clcd.c' files.apple_a5_boot; then
-			printf '%s\n' '' '# Apple A5 CLCD: scan out the boot framebuffer' \
-			    'device appleclcd: rasops_rotation' \
-			    'attach appleclcd at fdt with apple_clcd' \
-			    'file arch/arm/apple/apple_clcd.c apple_clcd' \
-			    >> files.apple_a5_boot
-		fi
-		sed -i 's|^device appleclcd$|device appleclcd: rasops_rotation|' \
-			files.apple_a5_boot
-		if ! grep -q '^appleclcd\*' APPLE_A5; then
-			printf '%s\n' 'appleclcd* at fdt?' >> APPLE_A5
-		fi
-		if ! grep -q 'apple_a5_udc.c' files.apple_a5_boot; then
-			printf '%s\n' '' '# Apple A5 DWC2 device-mode CDC-ECM + CDC-ACM' \
-			    'device applea5udc: ether, ifnet, tty' \
-			    'attach applea5udc at fdt with apple_a5_udc' \
-			    'file arch/arm/apple/apple_a5_udc.c applea5udc' \
-			    >> files.apple_a5_boot
-		fi
-		sed -i 's|^device applea5udc: ether, ifnet$|device applea5udc: ether, ifnet, tty|' \
-			files.apple_a5_boot
-		if ! grep -q '^sdhc\* at fdt?' APPLE_A5; then
-			printf '%s\n' 'sdhc* at fdt?' 'sdmmc* at sdmmcbus?' \
-			    'bwfm* at sdmmc?' >> APPLE_A5
-		fi
-		if ! grep -q '^applea5udc\*' APPLE_A5; then
-			printf '%s\n' 'applea5udc* at fdt?' >> APPLE_A5
-		fi
-		if ! grep -q '^options[[:space:]]*INET' APPLE_A5; then
-			printf '%s\n' 'options INET' >> APPLE_A5
-		fi
-		if ! grep -q '^pseudo-device[[:space:]]*bpfilter' APPLE_A5; then
-			printf '%s\n' 'pseudo-device bpfilter' >> APPLE_A5
-		fi
-		# dev/sdmmc/files.sdmmc already comes in through files.evbarm, so an
-		# include here makes config(8) report every sdmmc symbol twice.
-		sed -i -e '/^include "dev\/sdmmc\/files\.sdmmc"$/d' \
-			-e '/^include dev\/sdmmc\/files\.sdmmc$/d' files.apple_a5_boot
-		# The config name and the driver's cfattach must agree, or ioconf
-		# references applea5udc_ca while the driver exports apple_a5_udc_ca.
-		sed -i 's|^attach applea5udc at fdt$|attach applea5udc at fdt with apple_a5_udc|' \
-			files.apple_a5_boot
-		if ! grep -q '^pseudo-device[[:space:]]*loop' APPLE_A5; then
-			printf '%s\n' 'pseudo-device loop' >> APPLE_A5
-		fi
-		# The loader leaves the panel scanning out of the DTB's
-		# simple-framebuffer node, so genfb can put a console there.
-		# MULTICONS keeps the serial console: wsdisplay forwards
-		# every byte to the console it replaced.
-		if ! grep -q '^genfb\*' APPLE_A5; then
-			printf '%s\n' '' '# Framebuffer console (loader leaves the panel on)' \
-			    'genfb* at fdt?' \
-			    'wsdisplay* at wsemuldisplaydev?' \
-			    'options WSEMUL_VT100' \
-			    'options WSDISPLAY_DEFAULTSCREENS=1' \
-			    'options WSDISPLAY_MULTICONS' \
-			    'pseudo-device wsfont' \
-			    >> APPLE_A5
-		fi
 		cd $D13_SRC &&
 		./build.sh -u -U -m evbarm -a earmv7hf -O $D13_OBJ -T $TOOLDIR \
 			-j$JOBS kernel=APPLE_A5"
@@ -242,7 +153,7 @@ ssh_d13 "set -eu
 		echo 'wpa_supplicant is still dynamically linked' >&2
 		exit 1
 	fi
-	for prog in sshd ssh scp ssh-keygen; do
+	for prog in sshd ssh scp; do
 		cd $D13_SRC/crypto/external/bsd/openssh/bin/\$prog
 		bin=$D13_OBJ/crypto/external/bsd/openssh/bin/\$prog/\$prog
 		if [ ! -x \"\$bin\" ] ||
@@ -256,7 +167,12 @@ ssh_d13 "set -eu
 			exit 1
 		fi
 	done
-	for pair in 'external/apache2/mDNSResponder/usr.sbin/mdnsd mdnsd' 'external/bsd/dhcpcd/sbin/dhcpcd dhcpcd'; do
+	for pair in \
+		'external/apache2/mDNSResponder/usr.sbin/mdnsd mdnsd' \
+		'external/bsd/dhcpcd/sbin/dhcpcd dhcpcd' \
+		'external/bsd/top/bin top' \
+		'external/bsd/less/bin/less less' \
+		'external/bsd/nvi/usr.bin/nvi vi'; do
 		set -- \$pair
 		dir=\$1; prog=\$2
 		cd $D13_SRC/\$dir
@@ -272,9 +188,10 @@ ssh_d13 "set -eu
 		fi
 	done"
 echo "  external/bsd/wpa/bin/wpa_supplicant"
-echo "  crypto/external/bsd/openssh/bin/{sshd,ssh,scp,ssh-keygen}"
+echo "  crypto/external/bsd/openssh/bin/{sshd,ssh,scp}"
 echo "  external/apache2/mDNSResponder/usr.sbin/mdnsd"
 echo "  external/bsd/dhcpcd/sbin/dhcpcd"
+echo "  external/bsd/{top,less,nvi} (top, less/more, vi)"
 
 echo "== init =="
 scp -q "$ROOT/tools/a5-ramdisk-init.S" "$ROOT/tools/a5-init.ld" \
@@ -298,18 +215,18 @@ ssh_d13 "set -eu
 	cd $D13_SRC/ramdisk-tools
 	rm -f ramdisk-tools ramdisk-tools.o ramdisk-tools.c ramdisk-tools.mk ramdisk-tools.conf *.cro
 	$TOOLDIR/bin/nbmake-evbarm ramdisk-tools >/tmp/ramdisk-tools.log 2>&1 || true
-	CROS='sh.cro ls.cro cat.cro echo.cro ps.cro df.cro mkdir.cro rm.cro pwd.cro sleep.cro sync.cro date.cro stty.cro kill.cro hostname.cro dmesg.cro mount.cro umount.cro fsck_ffs.cro reboot.cro wdogctl.cro ifconfig.cro ping.cro route.cro uname.cro'
+	CROS=\$(sed -n 's|^PROG [^/]*/\([^ ]*\).*|\1.cro|p' list | tr '\n' ' ')
 	for obj in ramdisk-tools.o \$CROS; do
 		if [ ! -f \"\$obj\" ]; then
 			echo \"crunch failed to produce \$obj:\" >&2
-			tail -n 30 /tmp/ramdisk-tools.log >&2
+			tail -n 40 /tmp/ramdisk-tools.log >&2
 			exit 1
 		fi
 	done
 	if [ ! -x ramdisk-tools ] ||
 		$TOOLDIR/bin/armv7--netbsdelf-eabihf-readelf -d ramdisk-tools | grep -q NEEDED; then
 		$CC -static --sysroot=$D13_DESTDIR -o ramdisk-tools ramdisk-tools.o \$CROS \
-			-lkvm -lm -lutil -lprop -lipsec -ledit -lterminfo
+			-lkvm -lm -lutil -lprop -lipsec -ledit -lterminfo -lz -lbz2 -llzma -lcrypt -lrmt
 	fi
 	$STRIP ramdisk-tools
 	cp ramdisk-tools /tmp/ramdisk-tools"
@@ -339,13 +256,13 @@ if [ -s "$WPA_CONF_FILE" ]; then
 fi
 
 echo "== FFS ramdisk =="
-ssh_d13 "R=/tmp/a5root O=$D13_OBJ SIZE=$SIZE T=$TOOLDIR RUN_TEST=$RUN_TEST HAS_BWFM_FW=$HAS_BWFM_FW HAS_SSH_KEYS=$HAS_SSH_KEYS HAS_WPA_CONF=$HAS_WPA_CONF WIFI_MAC=${WIFI_MAC:-02:93:00:00:00:03} sh -s" <<'REMOTE'
+ssh_d13 "R=/tmp/a5root O=$D13_OBJ D=$D13_DESTDIR S=$D13_SRC SIZE=$SIZE T=$TOOLDIR RUN_TEST=$RUN_TEST HAS_BWFM_FW=$HAS_BWFM_FW HAS_SSH_KEYS=$HAS_SSH_KEYS HAS_WPA_CONF=$HAS_WPA_CONF WIFI_MAC=${WIFI_MAC:-02:93:00:00:00:03} sh -s" <<'REMOTE'
 set -eu
 rm -rf "$R"
-mkdir -p "$R/sbin" "$R/bin" "$R/usr/sbin" "$R/usr/bin" "$R/etc/ssh" "$R/dev/pts" \
-	"$R/tmp" "$R/root/.ssh" "$R/var/run/mdnsd" "$R/var/log" "$R/var/empty" \
-	"$R/var/chroot/sshd" "$R/var/chroot/dhcpcd" "$R/var/db/dhcpcd" \
-	"$R/libdata/firmware/if_bwfm"
+mkdir -p "$R/sbin" "$R/bin" "$R/usr/sbin" "$R/usr/bin" "$R/usr/share/misc" \
+	"$R/etc/ssh" "$R/dev/pts" "$R/tmp" "$R/root/.ssh" "$R/var/run/mdnsd" \
+	"$R/var/log" "$R/var/empty" "$R/var/chroot/sshd" "$R/var/chroot/dhcpcd" \
+	"$R/var/db/dhcpcd" "$R/libdata/firmware/if_bwfm"
 chmod 1777 "$R/tmp" "$R/var/run/mdnsd"
 chmod 700 "$R/root" "$R/root/.ssh"
 chmod 755 "$R/var/empty" "$R/var/chroot/sshd" "$R/var/chroot/dhcpcd" "$R/dev/pts"
@@ -354,25 +271,51 @@ cp /tmp/a5-init "$R/sbin/init"
 cp /tmp/a5-init-real "$R/sbin/init.real"
 "$STRIP" "$R/sbin/init" "$R/sbin/init.real"
 cp /tmp/ramdisk-tools "$R/bin/ramdisk-tools"
-for p in sh ls cat echo ps df mkdir rm pwd sleep sync date stty kill hostname uname; do
-	ln -s /bin/ramdisk-tools "$R/bin/$p"
+awk '/^PROG / { for (i = 2; i <= NF; i++) print $i }' /tmp/a5-ramdisk-tools.list | while read -r entry; do
+	dir=$(dirname "$entry")
+	name=$(basename "$entry")
+	[ "$name" = "-sh" ] && continue
+	case "$dir" in
+	bin)      ln -sf /bin/ramdisk-tools "$R/bin/$name" ;;
+	sbin)     ln -sf /bin/ramdisk-tools "$R/sbin/$name"
+	          ln -sf /bin/ramdisk-tools "$R/bin/$name" ;;
+	usr.bin)  ln -sf /bin/ramdisk-tools "$R/usr/bin/$name" ;;
+	usr.sbin) ln -sf /bin/ramdisk-tools "$R/usr/sbin/$name" ;;
+	esac
 done
-for p in dmesg mount umount fsck_ffs reboot wdogctl ifconfig ping route; do
-	ln -s /bin/ramdisk-tools "$R/sbin/$p"
-	ln -s /bin/ramdisk-tools "$R/bin/$p"
-done
+ln -sf /bin/ramdisk-tools "$R/bin/uname"
+cp "$O/external/bsd/top/bin/top" "$R/usr/bin/top"
+cp "$O/external/bsd/less/bin/less/less" "$R/usr/bin/less"
+cp "$O/external/bsd/nvi/usr.bin/nvi/vi" "$R/usr/bin/vi"
+"$STRIP" "$R/usr/bin/top" "$R/usr/bin/less" "$R/usr/bin/vi"
+chmod 755 "$R/usr/bin/top" "$R/usr/bin/less" "$R/usr/bin/vi"
+ln -sf /usr/bin/less "$R/usr/bin/more"
+printf '#!/bin/sh\nexit 0\n' > "$R/bin/true"
+printf '#!/bin/sh\nexit 1\n' > "$R/bin/false"
+chmod 755 "$R/bin/true" "$R/bin/false"
+ln -sf /bin/true "$R/usr/bin/true"
+ln -sf /bin/false "$R/usr/bin/false"
+if [ -x "$T/bin/nbtic" ] && command -v infocmp >/dev/null 2>&1; then
+	: > /tmp/a5-terminfo.src
+	for term in vt100 vt220 xterm xterm-256color ansi dumb screen; do
+		infocmp -1 "$term" >> /tmp/a5-terminfo.src 2>/dev/null || true
+	done
+	if [ -s /tmp/a5-terminfo.src ]; then
+		"$T/bin/nbtic" -o "$R/usr/share/misc/terminfo.cdb" /tmp/a5-terminfo.src
+		chmod 644 "$R/usr/share/misc/terminfo.cdb"
+	fi
+fi
 cp "$O/external/bsd/wpa/bin/wpa_supplicant/wpa_supplicant" "$R/usr/sbin/wpa_supplicant"
 "$STRIP" "$R/usr/sbin/wpa_supplicant"
 chmod 755 "$R/usr/sbin/wpa_supplicant"
 cp "$O/crypto/external/bsd/openssh/bin/sshd/sshd" "$R/usr/sbin/sshd"
 cp "$O/crypto/external/bsd/openssh/bin/ssh/ssh" "$R/usr/bin/ssh"
 cp "$O/crypto/external/bsd/openssh/bin/scp/scp" "$R/usr/bin/scp"
-cp "$O/crypto/external/bsd/openssh/bin/ssh-keygen/ssh-keygen" "$R/usr/bin/ssh-keygen"
 cp "$O/external/apache2/mDNSResponder/usr.sbin/mdnsd/mdnsd" "$R/usr/sbin/mdnsd"
 cp "$O/external/bsd/dhcpcd/sbin/dhcpcd/dhcpcd" "$R/sbin/dhcpcd"
-"$STRIP" "$R/usr/sbin/sshd" "$R/usr/bin/ssh" "$R/usr/bin/scp" "$R/usr/bin/ssh-keygen" \
+"$STRIP" "$R/usr/sbin/sshd" "$R/usr/bin/ssh" "$R/usr/bin/scp" \
 	"$R/usr/sbin/mdnsd" "$R/sbin/dhcpcd"
-chmod 755 "$R/usr/sbin/sshd" "$R/usr/bin/ssh" "$R/usr/bin/scp" "$R/usr/bin/ssh-keygen" \
+chmod 755 "$R/usr/sbin/sshd" "$R/usr/bin/ssh" "$R/usr/bin/scp" \
 	"$R/usr/sbin/mdnsd" "$R/sbin/dhcpcd"
 cat > "$R/etc/master.passwd" <<'EOS'
 root:*:0:0::0:0:Charlie &:/root:/bin/sh

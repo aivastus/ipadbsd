@@ -2,10 +2,16 @@ SRCDIRS bin sbin usr.bin usr.sbin
 PROG bin/sh bin/-sh
 PROG bin/ls
 PROG bin/cat
+PROG bin/cp
+PROG bin/mv
+PROG bin/ln
+PROG bin/chmod
+PROG bin/dd
 PROG bin/echo
 PROG bin/ps
 PROG bin/df
 PROG bin/mkdir
+PROG bin/rmdir
 PROG bin/rm
 PROG bin/pwd
 PROG bin/sleep
@@ -14,13 +20,50 @@ PROG bin/date
 PROG bin/stty
 PROG bin/kill
 PROG bin/hostname
+PROG bin/test bin/[
+PROG bin/expr
+PROG bin/pax bin/tar bin/cpio
+PROG bin/ed
 PROG sbin/dmesg
 PROG sbin/mount
 PROG sbin/umount
 PROG sbin/fsck_ffs
-PROG sbin/reboot
+PROG sbin/reboot sbin/halt sbin/poweroff
+PROG sbin/shutdown
+PROG sbin/sysctl
+PROG sbin/chown sbin/chgrp
 PROG sbin/wdogctl
 PROG sbin/ifconfig
 PROG sbin/ping
 PROG sbin/route
 PROG usr.bin/uname
+PROG usr.bin/id usr.bin/whoami usr.bin/groups
+PROG usr.bin/who
+PROG usr.bin/w usr.bin/uptime
+PROG usr.bin/env
+PROG usr.bin/basename
+PROG usr.bin/dirname
+PROG usr.bin/head
+PROG usr.bin/tail
+PROG usr.bin/wc
+PROG usr.bin/sort
+PROG usr.bin/uniq
+PROG usr.bin/cut
+PROG usr.bin/tr
+PROG usr.bin/sed
+PROG usr.bin/grep usr.bin/egrep usr.bin/fgrep
+PROG usr.bin/find
+PROG usr.bin/xargs
+PROG usr.bin/touch
+PROG usr.bin/tee
+PROG usr.bin/cmp
+PROG usr.bin/hexdump usr.bin/hd
+PROG usr.bin/vmstat
+PROG usr.bin/netstat
+PROG usr.bin/stat
+PROG usr.bin/tput
+PROG usr.bin/du
+PROG usr.bin/gzip usr.bin/gunzip usr.bin/zcat
+PROG usr.sbin/arp
+PROG usr.sbin/traceroute
+PROG usr.sbin/iostat

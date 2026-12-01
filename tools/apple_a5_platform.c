@@ -13,16 +13,19 @@
  * placeholder until the 24 MHz counter at 0x3f103020 gets a driver.
  */
 
+#include "opt_multiprocessor.h"
+
 #include <sys/param.h>
 #include <sys/bus.h>
 #include <sys/cpu.h>
 #include <sys/device.h>
+#include <sys/kernel.h>
+#include <sys/mutex.h>
 #include <sys/systm.h>
 #include <sys/termios.h>
 #include <sys/time.h>
 #include <sys/timevar.h>
 
-#include <dev/clock_subr.h>
 #include <dev/fdt/fdtvar.h>
 #include <dev/ofw/openfirm.h>
 #include <sys/rndsource.h>
@@ -33,6 +36,7 @@
 #include <machine/bootconfig.h>
 #include <machine/pmap.h>
 
+#include <arm/arm32/machdep.h>
 #include <arm/cpufunc.h>
 
 #include <libfdt.h>
@@ -43,6 +47,12 @@
 
 extern struct arm32_bus_dma_tag arm_generic_dma_tag;
 extern struct bus_space arm_generic_bs_tag;
+
+void	apple_a5_cpu_sleep(int);
+#ifdef MULTIPROCESSOR
+extern u_int arm_cpu_max;
+void	apple_a5_mpstart(void);
+#endif
 
 /* A5 UARTs run from the fixed 24 MHz reference. */
 #define	APPLE_A5_UART_FREQ	24000000
@@ -69,6 +79,10 @@ extern struct bus_space arm_generic_bs_tag;
  */
 #define	APPLE_A5_WDT_PA		0x3f100000
 #define	APPLE_A5_WDT_VA		(KERNEL_IO_VBASE + 2 * L1_S_SIZE)
+#define	APPLE_A5_RESET_VA	(KERNEL_IO_VBASE + 3 * L1_S_SIZE)
+#define	APPLE_A5_PMGR_CORE_START	0x1214
+#define	APPLE_A5_PMGR_CORE_RUN		0x1220
+#define	APPLE_A5_RESET_PA	0x80000000
 #define	APPLE_A5_WDT_OFF	0x3020
 #define	APPLE_A5_WDT_HZ		24000000
 #define	APPLE_A5_WDT_CTL	(APPLE_A5_WDT_OFF + 0x0c)
@@ -97,11 +111,10 @@ extern struct bus_space arm_generic_bs_tag;
 #define	A5_I2C_CTL_BITS		0x00000600
 #define	A5_I2C_FILTER_DFLT	0x00000200
 
-/* 2001-01-01 relative to the Unix epoch, for a counter in Apple time. */
-#define	APPLE_EPOCH_OFFSET	978307200LL
-
 static bool apple_a5_i2c_mapped;
 static bool apple_a5_wdt_mapped;
+static kmutex_t apple_a5_i2c_lock;
+static bool apple_a5_i2c_lock_init;
 
 /*
  * The A5 has no architectural timer: the A9 MPCore global timer is not
@@ -123,14 +136,6 @@ apple_a5_platform_init_attach_args(struct fdt_attach_args *faa)
 {
 	faa->faa_bst = &arm_generic_bs_tag;
 	faa->faa_dmat = &arm_generic_dma_tag;
-}
-
-static uint32_t
-apple_a5_bswap32(uint32_t v)
-{
-
-	return (v >> 24) | ((v >> 8) & 0xff00) |
-	    ((v << 8) & 0xff0000) | (v << 24);
 }
 
 /*
@@ -167,18 +172,22 @@ apple_a5_i2c_begin(void)
  * combined write-address/read-data sequence: the controller keeps the bus
  * after the register address and the read continues on a repeated start.
  */
-static int
+int
 apple_a5_pmu_read_reg(uint8_t reg, uint8_t *bytes, int len)
 {
 	const bus_space_handle_t bsh = (bus_space_handle_t)APPLE_A5_I2C_VA;
+	const bool lock = apple_a5_i2c_lock_init && !cold;
 	uint32_t v;
 	int error, i, timeout;
 
 	KASSERT(len > 0 && len <= 4);
 
+	if (lock)
+		mutex_enter(&apple_a5_i2c_lock);
+
 	error = apple_a5_i2c_begin();
 	if (error != 0)
-		return error;
+		goto out;
 
 	bus_space_write_4(&arm_generic_bs_tag, bsh, A5_I2C_MTXFIFO,
 	    A5_I2C_MTXFIFO_START | (APPLE_A5_PMU_ADDR << 1));
@@ -195,16 +204,24 @@ apple_a5_pmu_read_reg(uint8_t reg, uint8_t *bytes, int len)
 			if ((v & A5_I2C_MRXFIFO_EMPTY) == 0)
 				break;
 			if (bus_space_read_4(&arm_generic_bs_tag, bsh,
-			    A5_I2C_SMSTA) & A5_I2C_SMSTA_MTN)
-				return EIO;
+			    A5_I2C_SMSTA) & A5_I2C_SMSTA_MTN) {
+				error = EIO;
+				goto out;
+			}
 			apple_a5_platform_delay(10);
 		}
-		if (timeout == 0)
-			return ETIMEDOUT;
+		if (timeout == 0) {
+			error = ETIMEDOUT;
+			goto out;
+		}
 		bytes[i] = v & 0xff;
 	}
 
-	return 0;
+	error = 0;
+out:
+	if (lock)
+		mutex_exit(&apple_a5_i2c_lock);
+	return error;
 }
 
 /*
@@ -213,15 +230,19 @@ apple_a5_pmu_read_reg(uint8_t reg, uint8_t *bytes, int len)
  * polled path is the controller's error bit, and the three bytes take about
  * 270 us at 100 kHz, so give them 2 ms before looking.
  */
-static int
+int
 apple_a5_pmu_write_reg(uint8_t reg, uint8_t value)
 {
 	const bus_space_handle_t bsh = (bus_space_handle_t)APPLE_A5_I2C_VA;
+	const bool lock = apple_a5_i2c_lock_init && !cold;
 	int error;
+
+	if (lock)
+		mutex_enter(&apple_a5_i2c_lock);
 
 	error = apple_a5_i2c_begin();
 	if (error != 0)
-		return error;
+		goto out;
 
 	bus_space_write_4(&arm_generic_bs_tag, bsh, A5_I2C_MTXFIFO,
 	    A5_I2C_MTXFIFO_START | (APPLE_A5_PMU_ADDR << 1));
@@ -231,24 +252,41 @@ apple_a5_pmu_write_reg(uint8_t reg, uint8_t value)
 
 	apple_a5_platform_delay(2000);
 
-	return (bus_space_read_4(&arm_generic_bs_tag, bsh,
+	error = (bus_space_read_4(&arm_generic_bs_tag, bsh,
 	    A5_I2C_SMSTA) & A5_I2C_SMSTA_ERROR) != 0 ? EIO : 0;
+out:
+	if (lock)
+		mutex_exit(&apple_a5_i2c_lock);
+	return error;
 }
 
-/* The D1946's four-byte battery-backed seconds counter. */
-static int
-apple_a5_pmu_read(uint32_t *value)
+/*
+ * The D1946's four-byte battery-backed seconds counter (0x5d..0x60).
+ * Require two consecutive matching reads to guard against carry rollover.
+ */
+int
+apple_a5_pmu_rtc_read(uint32_t *value)
 {
-	uint8_t bytes[4];
-	int error;
+	uint8_t b1[4], b2[4];
+	int error, tries;
 
-	error = apple_a5_pmu_read_reg(APPLE_A5_PMU_RTC_REG, bytes, 4);
+	error = apple_a5_pmu_read_reg(APPLE_A5_PMU_RTC_REG, b1, 4);
 	if (error != 0)
 		return error;
 
-	*value = (uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8) |
-	    ((uint32_t)bytes[2] << 16) | ((uint32_t)bytes[3] << 24);
-	return 0;
+	for (tries = 0; tries < 4; tries++) {
+		error = apple_a5_pmu_read_reg(APPLE_A5_PMU_RTC_REG, b2, 4);
+		if (error != 0)
+			return error;
+		if (memcmp(b1, b2, 4) == 0) {
+			*value = (uint32_t)b2[0] | ((uint32_t)b2[1] << 8) |
+			    ((uint32_t)b2[2] << 16) | ((uint32_t)b2[3] << 24);
+			return 0;
+		}
+		memcpy(b1, b2, 4);
+	}
+
+	return EIO;
 }
 
 /*
@@ -374,75 +412,20 @@ apple_a5_pmu_arm_charger(void)
 	    before, after);
 }
 
-/*
- * The counter's byte order and epoch are not documented.  Compare the
- * plausible interpretations with the payload time and accept only one
- * within ten years; a dead battery or a failed read then falls back to
- * the synthetic clock instead of putting the date decades out.
- */
-static bool
-apple_a5_pmu_time(uint32_t raw, time_t hint, time_t *result)
+static void
+apple_a5_a9_errata(void)
 {
-	const int64_t swapped = apple_a5_bswap32(raw);
-	const int64_t candidates[4] = {
-		raw, swapped, raw + APPLE_EPOCH_OFFSET,
-		swapped + APPLE_EPOCH_OFFSET
-	};
-	const int64_t limit = 10LL * 365 * 24 * 60 * 60;
-	int64_t best = 0;
-	uint64_t best_delta = UINT64_MAX;
-	int i;
+	uint32_t midr, diag, variant;
 
-	for (i = 0; i < 4; i++) {
-		int64_t delta = candidates[i] - (int64_t)hint;
-
-		if (delta < 0)
-			delta = -delta;
-		if ((uint64_t)delta < best_delta) {
-			best_delta = delta;
-			best = candidates[i];
-		}
-	}
-	if (best_delta > (uint64_t)limit)
-		return false;
-	if (best <= 0)
-		return false;
-
-	*result = (time_t)best;
-	return true;
-}
-
-/*
- * Prefer the PMU's battery-backed clock.  The payload timestamp in
- * /chosen still provides the fallback, and lets us reject a dead RTC.
- */
-static time_t apple_a5_todr_base;
-static struct timespec apple_a5_todr_attach;
-static struct todr_chip_handle apple_a5_todr;
-
-static int
-apple_a5_todr_gettime(todr_chip_handle_t ch, struct timeval *tv)
-{
-	struct timespec now;
-
-	getnanouptime(&now);
-	tv->tv_sec = apple_a5_todr_base +
-	    (now.tv_sec - apple_a5_todr_attach.tv_sec);
-	tv->tv_usec = now.tv_nsec / 1000;
-
-	return 0;
-}
-
-static int
-apple_a5_todr_settime(todr_chip_handle_t ch, struct timeval *tv)
-{
-	struct timespec now;
-
-	getnanouptime(&now);
-	apple_a5_todr_base = tv->tv_sec -
-	    (now.tv_sec - apple_a5_todr_attach.tv_sec);
-
-	return 0;
+	__asm volatile("mrc p15, 0, %0, c0, c0, 0" : "=r"(midr));
+	variant = (midr >> 20) & 0xf;
+	__asm volatile("mrc p15, 0, %0, c15, c0, 1" : "=r"(diag));
+	if (variant == 2)
+		diag |= (1U << 6);	/* erratum 743622 */
+	if (variant < 3)
+		diag |= (1U << 11);	/* erratum 751472 */
+	__asm volatile("mcr p15, 0, %0, c15, c0, 1" :: "r"(diag));
+	__asm volatile("isb" ::: "memory");
 }
 
 static void
@@ -450,9 +433,6 @@ apple_a5_bootinfo(void)
 {
 	const int chosen = OF_finddevice("/chosen");
 	const void *seed;
-	uint64_t boottime;
-	uint32_t rtc;
-	time_t pmutime;
 	int len;
 
 	if (chosen < 0)
@@ -461,29 +441,85 @@ apple_a5_bootinfo(void)
 	seed = fdtbus_get_prop(chosen, "rng-seed", &len);
 	if (seed != NULL && len > 0)
 		rnd_add_data(NULL, seed, len, len * NBBY);
-
-	if (of_getprop_uint64(chosen, "netbsd,boottime", &boottime) != 0)
-		return;
-
-	if (apple_a5_pmu_read(&rtc) == 0 &&
-	    apple_a5_pmu_time(rtc, (time_t)boottime, &pmutime))
-		apple_a5_todr_base = pmutime;
-	else
-		apple_a5_todr_base = (time_t)boottime;
-	getnanouptime(&apple_a5_todr_attach);
-	apple_a5_todr.cookie = NULL;
-	apple_a5_todr.todr_gettime = apple_a5_todr_gettime;
-	apple_a5_todr.todr_settime = apple_a5_todr_settime;
-	todr_attach(&apple_a5_todr);
 }
 
 static void
 apple_a5_bootstrap(void)
 {
 
+	mutex_init(&apple_a5_i2c_lock, MUTEX_DEFAULT, IPL_NONE);
+	apple_a5_i2c_lock_init = true;
+
+	apple_a5_a9_errata();
+	cpufuncs.cf_sleep = apple_a5_cpu_sleep;
+
 	apple_a5_pmu_arm_charger();
 	apple_a5_bootinfo();
 	arm_fdt_cpu_bootstrap();
+}
+
+static int
+apple_a5_platform_mpstart(void)
+{
+	int ret = 0;
+
+#ifdef MULTIPROCESSOR
+	const bus_space_handle_t pmgr_bsh =
+	    (bus_space_handle_t)APPLE_A5_WDT_VA;
+	const uint32_t entry_pa =
+	    (uint32_t)KERN_VTOPHYS((vaddr_t)apple_a5_mpstart);
+	volatile uint32_t * const tramp =
+	    (volatile uint32_t *)APPLE_A5_RESET_VA;
+	const uint32_t cpu1_mask = __BIT(1);
+	int i;
+
+	if (arm_cpu_max <= 1)
+		return 0;
+
+	if (!apple_a5_wdt_mapped) {
+		aprint_error("apple_a5: PMGR not mapped; CPU1 stays off\n");
+		return 1;
+	}
+
+	/*
+	 * CPU1 leaves PMGR reset at physical 0x0, an alias of the first page
+	 * of DRAM (0x80000000).  The kernel links at 0x80000040, leaving
+	 * 0x80000000..0x8000003f free for a 2-word branch trampoline:
+	 *   0x00: ldr pc, [pc, #-4]  (0xe51ff004)
+	 *   0x04: <physical address of apple_a5_mpstart>
+	 * Map the section cacheable RW at APPLE_A5_RESET_VA (matching the
+	 * kernel .text mapping's cacheability to avoid mismatched-attribute
+	 * aliases), write both words, clean+invalidate to PoC, and unmap.
+	 */
+	pmap_map_chunk(kernel_l1pt.pv_va, APPLE_A5_RESET_VA, APPLE_A5_RESET_PA,
+	    L1_S_SIZE, VM_PROT_READ | VM_PROT_WRITE, PTE_CACHE);
+	tramp[0] = 0xe51ff004U;
+	tramp[1] = entry_pa;
+	cpu_idcache_wbinv_range(APPLE_A5_RESET_VA, 32);
+	__asm volatile("dsb" ::: "memory");
+	__asm volatile("isb" ::: "memory");
+	pmap_unmap_chunk(kernel_l1pt.pv_va, APPLE_A5_RESET_VA, L1_S_SIZE);
+
+	/* Release CPU1 via PMGR core start/run registers (same as XNU/Linux). */
+	bus_space_write_4(&arm_generic_bs_tag, pmgr_bsh,
+	    APPLE_A5_PMGR_CORE_START, cpu1_mask);
+	__asm volatile("dsb" ::: "memory");
+	bus_space_write_4(&arm_generic_bs_tag, pmgr_bsh,
+	    APPLE_A5_PMGR_CORE_RUN, cpu1_mask);
+	__asm volatile("dsb" ::: "memory");
+
+	for (i = 0x200000; i > 0; i--) {
+		if (cpu_hatched_p(1))
+			break;
+		__asm volatile("yield" ::: "memory");
+	}
+	if (i == 0) {
+		aprint_error("cpu1: failed to start via PMGR\n");
+		ret++;
+	}
+#endif /* MULTIPROCESSOR */
+
+	return ret;
 }
 
 static const struct pmap_devmap *
@@ -568,6 +604,7 @@ static const struct arm_platform apple_a5_platform = {
 	.ap_reset = apple_a5_platform_reset,
 	.ap_delay = apple_a5_platform_delay,
 	.ap_uart_freq = apple_a5_platform_uart_freq,
+	.ap_mpstart = apple_a5_platform_mpstart,
 };
 
 ARM_PLATFORM(apple_a5, "apple,s5l8940x", &apple_a5_platform);

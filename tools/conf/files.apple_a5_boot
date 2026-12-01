@@ -7,6 +7,7 @@
 
 defflag	opt_soc.h			SOC_APPLE_A5
 file	arch/arm/apple/apple_a5_platform.c	soc_apple_a5
+file	arch/arm/apple/apple_a5_mpstart.S	soc_apple_a5
 file	arch/arm/apple/apple_a5_intr.c		soc_apple_a5
 
 device	exuart: tty
@@ -35,6 +36,11 @@ file	arch/arm/arm/bus_space_a4x.S
 device applea5wdog: sysmon_wdog
 attach applea5wdog at fdt with apple_a5_wdog
 file arch/arm/apple/apple_a5_wdog.c apple_a5_wdog
+
+# Dialog D1946 PMU RTC
+device applea5rtc
+attach applea5rtc at fdt with apple_a5_rtc
+file arch/arm/apple/apple_a5_rtc.c apple_a5_rtc
 
 # Apple A5 SDIO
 attach sdhc at fdt with apple_a5_sdhc
