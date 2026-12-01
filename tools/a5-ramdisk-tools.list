@@ -1,5 +1,5 @@
 SRCDIRS bin sbin usr.bin usr.sbin
-PROG bin/sh
+PROG bin/sh bin/-sh
 PROG bin/ls
 PROG bin/cat
 PROG bin/echo
@@ -13,6 +13,7 @@ PROG bin/sync
 PROG bin/date
 PROG bin/stty
 PROG bin/kill
+PROG bin/hostname
 PROG sbin/dmesg
 PROG sbin/mount
 PROG sbin/umount

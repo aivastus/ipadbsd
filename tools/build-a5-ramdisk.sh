@@ -33,7 +33,7 @@ D13_DESTDIR=${D13_DESTDIR:-/usr/obj/destdir.evbarm}
 TOOLDIR=${TOOLDIR:-}
 DTB=${DTB:-}
 DTS=${DTS:-}
-SIZE=${SIZE:-24m}
+SIZE=${SIZE:-26m}
 JOBS=${JOBS:-12}
 SKIP_KERNEL=0
 RUN_TEST=0
@@ -255,9 +255,26 @@ ssh_d13 "set -eu
 			echo \"\$prog is still dynamically linked\" >&2
 			exit 1
 		fi
+	done
+	for pair in 'external/apache2/mDNSResponder/usr.sbin/mdnsd mdnsd' 'external/bsd/dhcpcd/sbin/dhcpcd dhcpcd'; do
+		set -- \$pair
+		dir=\$1; prog=\$2
+		cd $D13_SRC/\$dir
+		bin=$D13_OBJ/\$dir/\$prog
+		if [ ! -x \"\$bin\" ] ||
+			$TOOLDIR/bin/armv7--netbsdelf-eabihf-readelf -d \"\$bin\" | grep -q NEEDED; then
+			$TOOLDIR/bin/nbmake-evbarm cleandir >/dev/null 2>&1 || true
+			$TOOLDIR/bin/nbmake-evbarm MKPIE=no LDSTATIC=-static all >/dev/null
+		fi
+		if $TOOLDIR/bin/armv7--netbsdelf-eabihf-readelf -d \"\$bin\" | grep -q NEEDED; then
+			echo \"\$prog is still dynamically linked\" >&2
+			exit 1
+		fi
 	done"
 echo "  external/bsd/wpa/bin/wpa_supplicant"
 echo "  crypto/external/bsd/openssh/bin/{sshd,ssh,scp,ssh-keygen}"
+echo "  external/apache2/mDNSResponder/usr.sbin/mdnsd"
+echo "  external/bsd/dhcpcd/sbin/dhcpcd"
 
 echo "== init =="
 scp -q "$ROOT/tools/a5-ramdisk-init.S" "$ROOT/tools/a5-init.ld" \
@@ -281,7 +298,7 @@ ssh_d13 "set -eu
 	cd $D13_SRC/ramdisk-tools
 	rm -f ramdisk-tools ramdisk-tools.o ramdisk-tools.c ramdisk-tools.mk ramdisk-tools.conf *.cro
 	$TOOLDIR/bin/nbmake-evbarm ramdisk-tools >/tmp/ramdisk-tools.log 2>&1 || true
-	CROS='sh.cro ls.cro cat.cro echo.cro ps.cro df.cro mkdir.cro rm.cro pwd.cro sleep.cro sync.cro date.cro stty.cro kill.cro dmesg.cro mount.cro umount.cro fsck_ffs.cro reboot.cro wdogctl.cro ifconfig.cro ping.cro route.cro uname.cro'
+	CROS='sh.cro ls.cro cat.cro echo.cro ps.cro df.cro mkdir.cro rm.cro pwd.cro sleep.cro sync.cro date.cro stty.cro kill.cro hostname.cro dmesg.cro mount.cro umount.cro fsck_ffs.cro reboot.cro wdogctl.cro ifconfig.cro ping.cro route.cro uname.cro'
 	for obj in ramdisk-tools.o \$CROS; do
 		if [ ! -f \"\$obj\" ]; then
 			echo \"crunch failed to produce \$obj:\" >&2
@@ -314,23 +331,30 @@ if [ -s "$SSH_AUTH_FILE" ]; then
 	scp -q "$SSH_AUTH_FILE" "$D13:/tmp/a5-authorized_keys"
 	HAS_SSH_KEYS=1
 fi
+HAS_WPA_CONF=0
+WPA_CONF_FILE=${WPA_CONF:-"$OUT/wpa_supplicant.conf"}
+if [ -s "$WPA_CONF_FILE" ]; then
+	scp -q "$WPA_CONF_FILE" "$D13:/tmp/a5-wpa_supplicant.conf"
+	HAS_WPA_CONF=1
+fi
 
 echo "== FFS ramdisk =="
-ssh_d13 "R=/tmp/a5root O=$D13_OBJ SIZE=$SIZE T=$TOOLDIR RUN_TEST=$RUN_TEST HAS_BWFM_FW=$HAS_BWFM_FW HAS_SSH_KEYS=$HAS_SSH_KEYS WIFI_MAC=${WIFI_MAC:-02:93:00:00:00:03} sh -s" <<'REMOTE'
+ssh_d13 "R=/tmp/a5root O=$D13_OBJ SIZE=$SIZE T=$TOOLDIR RUN_TEST=$RUN_TEST HAS_BWFM_FW=$HAS_BWFM_FW HAS_SSH_KEYS=$HAS_SSH_KEYS HAS_WPA_CONF=$HAS_WPA_CONF WIFI_MAC=${WIFI_MAC:-02:93:00:00:00:03} sh -s" <<'REMOTE'
 set -eu
 rm -rf "$R"
 mkdir -p "$R/sbin" "$R/bin" "$R/usr/sbin" "$R/usr/bin" "$R/etc/ssh" "$R/dev/pts" \
-	"$R/tmp" "$R/root/.ssh" "$R/var/run" "$R/var/log" "$R/var/empty" \
-	"$R/var/chroot/sshd" "$R/libdata/firmware/if_bwfm"
-chmod 1777 "$R/tmp"
+	"$R/tmp" "$R/root/.ssh" "$R/var/run/mdnsd" "$R/var/log" "$R/var/empty" \
+	"$R/var/chroot/sshd" "$R/var/chroot/dhcpcd" "$R/var/db/dhcpcd" \
+	"$R/libdata/firmware/if_bwfm"
+chmod 1777 "$R/tmp" "$R/var/run/mdnsd"
 chmod 700 "$R/root" "$R/root/.ssh"
-chmod 755 "$R/var/empty" "$R/var/chroot/sshd" "$R/dev/pts"
+chmod 755 "$R/var/empty" "$R/var/chroot/sshd" "$R/var/chroot/dhcpcd" "$R/dev/pts"
 STRIP="$T/bin/armv7--netbsdelf-eabihf-strip"
 cp /tmp/a5-init "$R/sbin/init"
 cp /tmp/a5-init-real "$R/sbin/init.real"
 "$STRIP" "$R/sbin/init" "$R/sbin/init.real"
 cp /tmp/ramdisk-tools "$R/bin/ramdisk-tools"
-for p in sh ls cat echo ps df mkdir rm pwd sleep sync date stty kill uname; do
+for p in sh ls cat echo ps df mkdir rm pwd sleep sync date stty kill hostname uname; do
 	ln -s /bin/ramdisk-tools "$R/bin/$p"
 done
 for p in dmesg mount umount fsck_ffs reboot wdogctl ifconfig ping route; do
@@ -344,12 +368,18 @@ cp "$O/crypto/external/bsd/openssh/bin/sshd/sshd" "$R/usr/sbin/sshd"
 cp "$O/crypto/external/bsd/openssh/bin/ssh/ssh" "$R/usr/bin/ssh"
 cp "$O/crypto/external/bsd/openssh/bin/scp/scp" "$R/usr/bin/scp"
 cp "$O/crypto/external/bsd/openssh/bin/ssh-keygen/ssh-keygen" "$R/usr/bin/ssh-keygen"
-"$STRIP" "$R/usr/sbin/sshd" "$R/usr/bin/ssh" "$R/usr/bin/scp" "$R/usr/bin/ssh-keygen"
-chmod 755 "$R/usr/sbin/sshd" "$R/usr/bin/ssh" "$R/usr/bin/scp" "$R/usr/bin/ssh-keygen"
+cp "$O/external/apache2/mDNSResponder/usr.sbin/mdnsd/mdnsd" "$R/usr/sbin/mdnsd"
+cp "$O/external/bsd/dhcpcd/sbin/dhcpcd/dhcpcd" "$R/sbin/dhcpcd"
+"$STRIP" "$R/usr/sbin/sshd" "$R/usr/bin/ssh" "$R/usr/bin/scp" "$R/usr/bin/ssh-keygen" \
+	"$R/usr/sbin/mdnsd" "$R/sbin/dhcpcd"
+chmod 755 "$R/usr/sbin/sshd" "$R/usr/bin/ssh" "$R/usr/bin/scp" "$R/usr/bin/ssh-keygen" \
+	"$R/usr/sbin/mdnsd" "$R/sbin/dhcpcd"
 cat > "$R/etc/master.passwd" <<'EOS'
 root:*:0:0::0:0:Charlie &:/root:/bin/sh
 _sshd:*:16:16::0:0:& pseudo-user:/var/chroot/sshd:/sbin/nologin
 sshd:*:16:16::0:0:& pseudo-user:/var/chroot/sshd:/sbin/nologin
+_mdnsd:*:25:25::0:0:& pseudo-user:/nonexistent:/sbin/nologin
+_dhcpcd:*:35:35::0:0:& pseudo-user:/var/chroot/dhcpcd:/sbin/nologin
 EOS
 chmod 600 "$R/etc/master.passwd"
 "$T/bin/nbpwd_mkdb" -L -p -d "$R" "$R/etc/master.passwd"
@@ -358,6 +388,21 @@ wheel:*:0:root
 tty:*:4:
 _sshd:*:16:
 sshd:*:16:
+_mdnsd:*:25:
+_dhcpcd:*:35:
+EOS
+cat > "$R/etc/myname" <<'EOS'
+netbsd
+EOS
+cat > "$R/etc/hosts" <<'EOS'
+127.0.0.1 localhost netbsd netbsd.local
+EOS
+cat > "$R/etc/nsswitch.conf" <<'EOS'
+hosts: files mdnsd dns
+EOS
+cat > "$R/etc/dhcpcd.conf" <<'EOS'
+ipv4only
+nohook lookup-hostname
 EOS
 cat > "$R/etc/shells" <<'EOS'
 /bin/sh
@@ -386,6 +431,10 @@ if [ "${HAS_SSH_KEYS:-0}" -eq 1 ]; then
 	cp /tmp/a5-authorized_keys "$R/root/.ssh/authorized_keys"
 	chmod 600 "$R/root/.ssh/authorized_keys"
 fi
+if [ "${HAS_WPA_CONF:-0}" -eq 1 ]; then
+	cp /tmp/a5-wpa_supplicant.conf "$R/etc/wpa_supplicant.conf"
+	chmod 600 "$R/etc/wpa_supplicant.conf"
+fi
 if [ "${HAS_BWFM_FW:-0}" -eq 1 ]; then
 	cp /tmp/a5-fw-if_bwfm/brcmfmac4329-sdio.bin "$R/libdata/firmware/if_bwfm/"
 	cp /tmp/a5-fw-if_bwfm/brcmfmac4329-sdio.txt "$R/libdata/firmware/if_bwfm/"
@@ -397,13 +446,26 @@ if [ "${HAS_BWFM_FW:-0}" -eq 1 ]; then
 fi
 cat > "$R/etc/rc" <<'EOS'
 #!/bin/sh
+trap '' HUP
 export PATH=/sbin:/bin:/usr/sbin:/usr/bin
+hostname netbsd
 ifconfig lo0 127.0.0.1 up 2>/dev/null || true
 if ifconfig ue0 >/dev/null 2>&1; then
 	ifconfig ue0 10.55.0.2/24 up
 fi
 if [ -x /usr/sbin/sshd ] && [ -f /etc/ssh/ssh_host_ed25519_key ]; then
 	/usr/sbin/sshd -e 2>/var/log/sshd.log || true
+fi
+if [ -x /usr/sbin/mdnsd ]; then
+	/usr/sbin/mdnsd || true
+fi
+if ifconfig bwfm0 >/dev/null 2>&1 && [ -f /etc/wpa_supplicant.conf ]; then
+	(
+		ifconfig bwfm0 up
+		ifconfig bwfm0 list scan >/dev/null 2>&1 || true
+		/usr/sbin/wpa_supplicant -B -i bwfm0 -c /etc/wpa_supplicant.conf
+		/sbin/dhcpcd -4 -b -c /bin/true bwfm0
+	) >/var/log/wifi.log 2>&1 &
 fi
 EOS
 chmod 755 "$R/etc/rc"
