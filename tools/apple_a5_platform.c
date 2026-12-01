@@ -252,15 +252,49 @@ apple_a5_pmu_read(uint32_t *value)
 }
 
 /*
+ * The Dialog D1946 PMU occasionally drops a write to a GPIO config register
+ * (seen on 0x64 REG_ON in ~40% of power cycles on K93/K94).  Retry the write
+ * until a read-back confirms the target bits stuck.
+ */
+static int
+apple_a5_pmu_write_verify(uint8_t reg, uint8_t val, uint8_t mask,
+    uint8_t *afterp)
+{
+	uint8_t cur = 0xff;
+	int error, tries;
+
+	if (afterp != NULL)
+		*afterp = 0xff;
+
+	for (tries = 0; tries < 8; tries++) {
+		error = apple_a5_pmu_write_reg(reg, val);
+		if (error != 0)
+			return error;
+		apple_a5_platform_delay(2000);
+		error = apple_a5_pmu_read_reg(reg, &cur, 1);
+		if (error != 0)
+			return error;
+		if ((cur & mask) == (val & mask)) {
+			if (afterp != NULL)
+				*afterp = cur;
+			return 0;
+		}
+	}
+	if (afterp != NULL)
+		*afterp = cur;
+	return EIO;
+}
+
+/*
  * The BCM4329's REG_ON is PMU GPIO 3: register 0x64, bit 1, high to run.
- * iBEC leaves the chip in reset, so the SDIO host has to release it before
- * its CMD5 probe.  The chip is configured the same way the K93 device tree
- * does it; the level bit and register come from that tree, not a datasheet.
+ * Always ensure REG_ON stays low for at least 50 ms before raising it
+ * (matching Linux's mmc-pwrseq-simple) so a chip left running iOS firmware
+ * or just powered down resets cleanly into its SDIO boot ROM before CMD5.
  */
 int
 apple_a5_pmu_wifi_power(void)
 {
-	uint8_t before, after;
+	uint8_t before, low, after = 0xff;
 	int error;
 
 	error = apple_a5_pmu_read_reg(APPLE_A5_PMU_WIFI_REG, &before, 1);
@@ -269,25 +303,33 @@ apple_a5_pmu_wifi_power(void)
 		    APPLE_A5_PMU_WIFI_REG, error);
 		return error;
 	}
-	if ((before & APPLE_A5_PMU_WIFI_ON) != 0) {
-		aprint_verbose("apple_a5: PMU 0x%02x REG_ON already set "
-		    "(%#04x)\n", APPLE_A5_PMU_WIFI_REG, before);
-		return 0;
-	}
 
-	error = apple_a5_pmu_write_reg(APPLE_A5_PMU_WIFI_REG,
-	    before | APPLE_A5_PMU_WIFI_ON);
+	if ((before & APPLE_A5_PMU_WIFI_ON) != 0) {
+		low = before & ~APPLE_A5_PMU_WIFI_ON;
+		error = apple_a5_pmu_write_verify(APPLE_A5_PMU_WIFI_REG,
+		    low, APPLE_A5_PMU_WIFI_ON, &low);
+		if (error != 0) {
+			aprint_normal("apple_a5: PMU 0x%02x REG_ON drop "
+			    "failed (%d, got %#04x)\n",
+			    APPLE_A5_PMU_WIFI_REG, error, low);
+			return error;
+		}
+	} else {
+		low = before;
+	}
+	apple_a5_platform_delay(50000);
+
+	error = apple_a5_pmu_write_verify(APPLE_A5_PMU_WIFI_REG,
+	    low | APPLE_A5_PMU_WIFI_ON, APPLE_A5_PMU_WIFI_ON, &after);
 	if (error != 0) {
-		aprint_verbose("apple_a5: PMU 0x%02x REG_ON write failed "
-		    "(%d)\n", APPLE_A5_PMU_WIFI_REG, error);
+		aprint_normal("apple_a5: PMU 0x%02x REG_ON raise failed "
+		    "(%d, got %#04x)\n",
+		    APPLE_A5_PMU_WIFI_REG, error, after);
 		return error;
 	}
 
-	/* The read-back is the point of the message: did the bit stick? */
-	if (apple_a5_pmu_read_reg(APPLE_A5_PMU_WIFI_REG, &after, 1) != 0)
-		after = 0xff;
-	aprint_verbose("apple_a5: PMU 0x%02x REG_ON %#04x -> %#04x\n",
-	    APPLE_A5_PMU_WIFI_REG, before, after);
+	aprint_normal("apple_a5: PMU 0x%02x REG_ON %#04x -> %#04x -> %#04x\n",
+	    APPLE_A5_PMU_WIFI_REG, before, low, after);
 
 	return 0;
 }

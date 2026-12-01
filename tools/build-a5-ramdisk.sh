@@ -156,21 +156,25 @@ if [ "$SKIP_KERNEL" -eq 0 ]; then
 			APPLE_A5
 		if ! grep -q 'apple_clcd.c' files.apple_a5_boot; then
 			printf '%s\n' '' '# Apple A5 CLCD: scan out the boot framebuffer' \
-			    'device appleclcd' \
+			    'device appleclcd: rasops_rotation' \
 			    'attach appleclcd at fdt with apple_clcd' \
 			    'file arch/arm/apple/apple_clcd.c apple_clcd' \
 			    >> files.apple_a5_boot
 		fi
+		sed -i 's|^device appleclcd$|device appleclcd: rasops_rotation|' \
+			files.apple_a5_boot
 		if ! grep -q '^appleclcd\*' APPLE_A5; then
 			printf '%s\n' 'appleclcd* at fdt?' >> APPLE_A5
 		fi
 		if ! grep -q 'apple_a5_udc.c' files.apple_a5_boot; then
-			printf '%s\n' '' '# Apple A5 DWC2 device-mode CDC-ECM' \
-			    'device applea5udc: ether, ifnet' \
+			printf '%s\n' '' '# Apple A5 DWC2 device-mode CDC-ECM + CDC-ACM' \
+			    'device applea5udc: ether, ifnet, tty' \
 			    'attach applea5udc at fdt with apple_a5_udc' \
 			    'file arch/arm/apple/apple_a5_udc.c applea5udc' \
 			    >> files.apple_a5_boot
 		fi
+		sed -i 's|^device applea5udc: ether, ifnet$|device applea5udc: ether, ifnet, tty|' \
+			files.apple_a5_boot
 		if ! grep -q '^sdhc\* at fdt?' APPLE_A5; then
 			printf '%s\n' 'sdhc* at fdt?' 'sdmmc* at sdmmcbus?' \
 			    'bwfm* at sdmmc?' >> APPLE_A5
@@ -209,21 +213,11 @@ if [ "$SKIP_KERNEL" -eq 0 ]; then
 			    'pseudo-device wsfont' \
 			    >> APPLE_A5
 		fi
-		# config(8) writes into ../compile/APPLE_A5 but will not create it.
-		mkdir -p ../compile/APPLE_A5 &&
-		$TOOLDIR/bin/nbconfig APPLE_A5 &&
-		cd ../compile/APPLE_A5 &&
-		# The nbmake-evbarm wrapper sets MAKEOBJDIR in MAKEFLAGS, which moves
-		# .OBJDIR to /usr/obj; a kernel build must stay in the config dir or
-		# the Makefile's relative -I flags point at the wrong tree.
-		$TOOLDIR/bin/nbmake-evbarm MAKEOBJDIR=. depend >/dev/null 2>&1 || true
-		$TOOLDIR/bin/nbmake-evbarm MAKEOBJDIR=. -j$JOBS"
-	for cand in "$D13_OBJ/sys/arch/evbarm/compile/APPLE_A5/netbsd" \
-		"$D13_SRC/sys/arch/evbarm/compile/APPLE_A5/netbsd"; do
-		if scp -q "$D13:$cand" "$OUT/netbsd-APPLE_A5" 2>/dev/null; then
-			break
-		fi
-	done
+		cd $D13_SRC &&
+		./build.sh -u -U -m evbarm -a earmv7hf -O $D13_OBJ -T $TOOLDIR \
+			-j$JOBS kernel=APPLE_A5"
+	scp -q "$D13:$D13_OBJ/sys/arch/evbarm/compile/APPLE_A5/netbsd" \
+		"$OUT/netbsd-APPLE_A5"
 else
 	echo "== kernel (skipped) =="
 	if [ ! -f "$OUT/netbsd-APPLE_A5" ]; then
@@ -236,17 +230,19 @@ else
 	fi
 fi
 
-echo "== static userland =="
-for d in bin/sh bin/ls bin/cat bin/echo bin/ps bin/df bin/mkdir bin/rm; do
-	prog=${d##*/}
-	ssh_d13 "cd $D13_SRC/$d && $TOOLDIR/bin/nbmake-evbarm cleandir >/dev/null 2>&1 || true
-		cd $D13_SRC/$d && $TOOLDIR/bin/nbmake-evbarm MKPIE=no LDSTATIC=-static all"
-	if ssh_d13 "$TOOLDIR/bin/armv7--netbsdelf-eabihf-readelf -d $D13_OBJ/$d/$prog | grep -q NEEDED"; then
-		echo "$d is still dynamically linked" >&2
-		exit 1
+echo "== static userland (wpa_supplicant) =="
+ssh_d13 "set -eu
+	cd $D13_SRC/external/bsd/wpa/bin/wpa_supplicant
+	if [ ! -x $D13_OBJ/external/bsd/wpa/bin/wpa_supplicant/wpa_supplicant ] ||
+		$TOOLDIR/bin/armv7--netbsdelf-eabihf-readelf -d $D13_OBJ/external/bsd/wpa/bin/wpa_supplicant/wpa_supplicant | grep -q NEEDED; then
+		$TOOLDIR/bin/nbmake-evbarm cleandir >/dev/null 2>&1 || true
+		$TOOLDIR/bin/nbmake-evbarm MKPIE=no LDSTATIC=-static all >/dev/null
 	fi
-	echo "  $d"
-done
+	if $TOOLDIR/bin/armv7--netbsdelf-eabihf-readelf -d $D13_OBJ/external/bsd/wpa/bin/wpa_supplicant/wpa_supplicant | grep -q NEEDED; then
+		echo 'wpa_supplicant is still dynamically linked' >&2
+		exit 1
+	fi"
+echo "  external/bsd/wpa/bin/wpa_supplicant"
 
 echo "== init =="
 scp -q "$ROOT/tools/a5-ramdisk-init.S" "$ROOT/tools/a5-init.ld" \
@@ -268,47 +264,92 @@ ssh_d13 "set -eu
 	cp /tmp/a5-ramdisk-tools.mk $D13_SRC/ramdisk-tools/Makefile
 	cp /tmp/a5-ramdisk-tools.list $D13_SRC/ramdisk-tools/list
 	cd $D13_SRC/ramdisk-tools
-	$TOOLDIR/bin/nbmake-evbarm ramdisk-tools >/dev/null 2>&1 || true
-	if [ ! -f ramdisk-tools.o ] || [ ! -f dmesg.cro ]; then
-		echo 'crunch did not generate the .cro objects' >&2
-		exit 1
-	fi
+	rm -f ramdisk-tools ramdisk-tools.o ramdisk-tools.c ramdisk-tools.mk ramdisk-tools.conf *.cro
+	$TOOLDIR/bin/nbmake-evbarm ramdisk-tools >/tmp/ramdisk-tools.log 2>&1 || true
+	CROS='sh.cro ls.cro cat.cro echo.cro ps.cro df.cro mkdir.cro rm.cro pwd.cro sleep.cro sync.cro date.cro stty.cro kill.cro dmesg.cro mount.cro umount.cro fsck_ffs.cro reboot.cro wdogctl.cro ifconfig.cro ping.cro route.cro uname.cro'
+	for obj in ramdisk-tools.o \$CROS; do
+		if [ ! -f \"\$obj\" ]; then
+			echo \"crunch failed to produce \$obj:\" >&2
+			tail -n 30 /tmp/ramdisk-tools.log >&2
+			exit 1
+		fi
+	done
 	if [ ! -x ramdisk-tools ] ||
 		$TOOLDIR/bin/armv7--netbsdelf-eabihf-readelf -d ramdisk-tools | grep -q NEEDED; then
-		$CC -static --sysroot=$D13_DESTDIR -o ramdisk-tools ramdisk-tools.o \
-			dmesg.cro uname.cro date.cro pwd.cro sleep.cro sync.cro \
-			mount.cro umount.cro fsck_ffs.cro reboot.cro wdogctl.cro \
-			-lkvm -lm -lutil -lprop
+		$CC -static --sysroot=$D13_DESTDIR -o ramdisk-tools ramdisk-tools.o \$CROS \
+			-lkvm -lm -lutil -lprop -lipsec -ledit -lterminfo
 	fi
 	$STRIP ramdisk-tools
 	cp ramdisk-tools /tmp/ramdisk-tools"
 scp -q "$D13:$D13_SRC/ramdisk-tools/ramdisk-tools" "$OUT/ramdisk-tools"
 
+HAS_BWFM_FW=0
+if [ -f "$ROOT/build/firmware/if_bwfm/brcmfmac4329-sdio.bin" ] &&
+	[ -f "$ROOT/build/firmware/if_bwfm/brcmfmac4329-sdio.txt" ]; then
+	ssh_d13 "rm -rf /tmp/a5-fw-if_bwfm && mkdir -p /tmp/a5-fw-if_bwfm"
+	scp -q "$ROOT/build/firmware/if_bwfm/brcmfmac4329-sdio.bin" \
+		"$ROOT/build/firmware/if_bwfm/brcmfmac4329-sdio.txt" \
+		"$D13:/tmp/a5-fw-if_bwfm/"
+	HAS_BWFM_FW=1
+fi
+
 echo "== FFS ramdisk =="
-ssh_d13 "R=/tmp/a5root O=$D13_OBJ SIZE=$SIZE T=$TOOLDIR RUN_TEST=$RUN_TEST sh -s" <<'REMOTE'
+ssh_d13 "R=/tmp/a5root O=$D13_OBJ SIZE=$SIZE T=$TOOLDIR RUN_TEST=$RUN_TEST HAS_BWFM_FW=$HAS_BWFM_FW WIFI_MAC=${WIFI_MAC:-02:93:00:00:00:03} sh -s" <<'REMOTE'
 set -eu
 rm -rf "$R"
-mkdir -p "$R/sbin" "$R/bin" "$R/etc" "$R/dev"
+mkdir -p "$R/sbin" "$R/bin" "$R/usr/sbin" "$R/usr/bin" "$R/etc" "$R/dev" \
+	"$R/tmp" "$R/var/run" "$R/libdata/firmware/if_bwfm"
+chmod 1777 "$R/tmp"
 STRIP="$T/bin/armv7--netbsdelf-eabihf-strip"
 cp /tmp/a5-init "$R/sbin/init"
 cp /tmp/a5-init-real "$R/sbin/init.real"
 "$STRIP" "$R/sbin/init" "$R/sbin/init.real"
-# Static programs carry their symbol tables otherwise; the image has no room
-# for them and nothing in it is debugged.
-for b in sh ls cat echo ps df mkdir rm; do
-	cp "$O/bin/$b/$b" "$R/bin/$b"
-	"$STRIP" "$R/bin/$b"
-done
 cp /tmp/ramdisk-tools "$R/bin/ramdisk-tools"
-for p in dmesg uname date pwd sleep sync mount umount fsck_ffs reboot wdogctl; do
+for p in sh ls cat echo ps df mkdir rm pwd sleep sync date stty kill uname; do
 	ln -s /bin/ramdisk-tools "$R/bin/$p"
 done
+for p in dmesg mount umount fsck_ffs reboot wdogctl ifconfig ping route; do
+	ln -s /bin/ramdisk-tools "$R/sbin/$p"
+	ln -s /bin/ramdisk-tools "$R/bin/$p"
+done
+cp "$O/external/bsd/wpa/bin/wpa_supplicant/wpa_supplicant" "$R/usr/sbin/wpa_supplicant"
+"$STRIP" "$R/usr/sbin/wpa_supplicant"
+chmod 755 "$R/usr/sbin/wpa_supplicant"
+if [ "${HAS_BWFM_FW:-0}" -eq 1 ]; then
+	cp /tmp/a5-fw-if_bwfm/brcmfmac4329-sdio.bin "$R/libdata/firmware/if_bwfm/"
+	cp /tmp/a5-fw-if_bwfm/brcmfmac4329-sdio.txt "$R/libdata/firmware/if_bwfm/"
+	if ! grep -q '^macaddr=' "$R/libdata/firmware/if_bwfm/brcmfmac4329-sdio.txt"; then
+		printf '\nmacaddr=%s\n' "${WIFI_MAC:-02:93:00:00:00:03}" >> \
+			"$R/libdata/firmware/if_bwfm/brcmfmac4329-sdio.txt"
+	fi
+	chmod 644 "$R/libdata/firmware/if_bwfm/"*
+fi
+cat > "$R/etc/rc" <<'EOS'
+#!/bin/sh
+export PATH=/sbin:/bin:/usr/sbin:/usr/bin
+ifconfig lo0 127.0.0.1 up 2>/dev/null || true
+if ifconfig ue0 >/dev/null 2>&1; then
+	ifconfig ue0 10.55.0.2/24 up
+fi
+EOS
+chmod 755 "$R/etc/rc"
 # The watchdog is minor 1 of sysmon.  wdogctl opens /dev/watchdog (paths.h);
 # /dev/sysmon is the same node under its canonical name.  evbarm's devsw.c
 # puts sysmon at major 101 (majors.std's 250 is not used by this port).
 mknod "$R/dev/watchdog" c 101 1
 mknod "$R/dev/sysmon" c 101 1
 chmod 600 "$R/dev/watchdog" "$R/dev/sysmon"
+# USB CDC-ACM interactive TTY (apple_a5_udc registers char major 113).
+mknod "$R/dev/ttyU0" c 113 0
+chmod 600 "$R/dev/ttyU0"
+# Cloning BPF (char major 32) and entropy devices (char major 52) for wpa_supplicant.
+mknod "$R/dev/bpf" c 32 0
+ln -s bpf "$R/dev/bpf0"
+chmod 600 "$R/dev/bpf"
+mknod "$R/dev/random" c 52 0
+mknod "$R/dev/urandom" c 52 1
+chmod 444 "$R/dev/random"
+chmod 644 "$R/dev/urandom"
 if [ "${RUN_TEST:-0}" -eq 1 ]; then
 	cp /tmp/a5-console-type "$R/bin/a5-console-type"
 	"$STRIP" "$R/bin/a5-console-type"
@@ -325,10 +366,12 @@ fi
 mknod "$R/dev/console" c 2 0
 mknod "$R/dev/null" c 0 2
 mknod "$R/dev/zero" c 0 3
-# ctty (major 2 minor 0) backs both names on this kernel; /dev/tty must be
-# the ctty alias for the shell's controlling-tty check to succeed.
-mknod "$R/dev/tty" c 2 0
+# ctty is char major 3 on evbarm (major 2 is cons); /dev/tty must point to
+# ctty_cdevsw so shells on both /dev/console and /dev/ttyU0 can open /dev/tty.
+mknod "$R/dev/tty" c 3 0
 chmod 600 "$R/dev/console"
+chmod 666 "$R/dev/tty" "$R/dev/null" "$R/dev/zero"
+du -sh "$R"
 "$T/bin/nbmakefs" -t ffs -s "$SIZE" -f 512 \
 	-o bsize=4096,fsize=512,version=1 /tmp/ramdisk-a5.img "$R"
 REMOTE

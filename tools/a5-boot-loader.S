@@ -62,6 +62,10 @@
 #define	CLCD_L0_BASE		0x3a104044
 #define	CLCD_SCAN_POS		0x39200054
 
+#define LOGO_DEFS
+#include "a5-boot-logo.inc"
+#undef LOGO_DEFS
+
 	@ BL to a named symbol emits a link-time relocation, which this flat
 	@ binary never sees resolved; set lr with adr and branch directly.
 	.macro	call target
@@ -230,18 +234,9 @@ a5_boot_main_high:
 	adr	r0, m_banner
 	call	puts
 
-	@ Paint a compact B=/P=/S=/M= diagnostic header at top-left and opaque
-	@ dark teal in the lower half (a8r8g8b8 panel, caches off).
-	call	fb_draw
-
-	ldr	r0, =LOADER_FB_BASE
-	ldr	r3, =(LOADER_FB_FILL_ROWS * LOADER_FB_STRIDE)
-	add	r0, r0, r3
-	ldr	r1, =(LOADER_FB_FILL_ROWS * LOADER_FB_WIDTH)
-	ldr	r2, =0xff008080		@ a8r8g8b8, opaque dark teal
-6:	str	r2, [r0], #4
-	subs	r1, r1, #1
-	bne	6b
+	@ Paint the portrait NetBSD flag splash on the 1024x768 a8r8g8b8
+	@ framebuffer (caches off, Home button at bottom).
+	call	fb_draw_logo
 	dsb
 
 	@ Briefly hold the loader checkpoint on Cortex-A9 hardware before
@@ -396,192 +391,58 @@ putc:
 	.ltorg
 
 	.balign	4
-fb_draw:
+fb_draw_logo:
 	push	{r4-r9, lr}
-	mov	r0, #8
-	mov	r1, #0
-	call	fb_setcursor
-	mrc	p15, 0, r0, c0, c0, 0		@ MIDR
-	ubfx	r0, r0, #4, #12
-	movw	r1, #0xc09			@ Cortex-A9 (real A5)
-	cmp	r0, r1
-	bne	fb_draw_emu
-	adr	r0, 10f
-	b	11f
-10:	.asciz	"B="
-	.balign	4
-11:	call	fb_puts
-	ldr	r0, =CLCD_L0_BASE
-	ldr	r0, [r0]
-	call	fb_hex
-	adr	r0, 10f
-	b	11f
-10:	.asciz	" P="
-	.balign	4
-11:	call	fb_puts
-	ldr	r0, =CLCD_SCAN_POS
-	ldr	r0, [r0]
-	call	fb_hex
-	adr	r0, 10f
-	b	11f
-10:	.asciz	"\nS="
-	.balign	4
-11:	call	fb_puts
-	ldr	r0, =CLCD_L0_CTRL
-	ldr	r0, [r0]
-	call	fb_hex
-	adr	r0, 10f
-	b	11f
-10:	.asciz	" M="
-	.balign	4
-11:	call	fb_puts
-	mov	r0, r9
-	call	fb_hex
-	pop	{r4-r9, pc}
 
-fb_draw_emu:
-	adr	r0, 10f
-	b	11f
-10:	.asciz	"A5BOOT M="
-	.balign	4
-11:	call	fb_puts
-	mov	r0, r9
-	call	fb_hex
-	pop	{r4-r9, pc}
+	@ Fill the full 1024x768 framebuffer with LOGO_BG_COLOR (8 words/iter).
+	ldr	r0, =LOADER_FB_BASE
+	ldr	r1, =(1024 * 768 / 8)
+	ldr	r2, =LOGO_BG_COLOR
+	mov	r3, r2
+	mov	r4, r2
+	mov	r5, r2
+	mov	r6, r2
+	mov	r7, r2
+	mov	r8, r2
+	mov	r9, r2
+.Lbg_fill:
+	stmia	r0!, {r2-r9}
+	subs	r1, r1, #1
+	bne	.Lbg_fill
 
-	.ltorg
-
-@ ---------------------------------------------------------- framebuffer text
-@ 3x5 glyphs for ASCII 32..90, five bytes each, one byte a row, bits 2..0
-@ left to right.  Drawn at 3x3 pixels a dot, white on whatever is there.
-m_font:
-	.byte	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
-	.byte	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
-	.byte	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
-	.byte	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
-	.byte	0x00, 0x00, 0x00, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00
-	.byte	0x07, 0x05, 0x05, 0x05, 0x07, 0x02, 0x06, 0x02, 0x02, 0x07, 0x07, 0x01, 0x07, 0x04, 0x07, 0x07
-	.byte	0x01, 0x07, 0x01, 0x07, 0x05, 0x05, 0x07, 0x01, 0x01, 0x07, 0x04, 0x07, 0x01, 0x07, 0x07, 0x04
-	.byte	0x07, 0x05, 0x07, 0x07, 0x01, 0x01, 0x02, 0x02, 0x07, 0x05, 0x07, 0x05, 0x07, 0x07, 0x05, 0x07
-	.byte	0x01, 0x07, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
-	.byte	0x00, 0x00, 0x07, 0x00, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
-	.byte	0x00, 0x00, 0x00, 0x00, 0x00, 0x07, 0x05, 0x07, 0x05, 0x05, 0x06, 0x05, 0x06, 0x05, 0x06, 0x07
-	.byte	0x04, 0x04, 0x04, 0x07, 0x06, 0x05, 0x05, 0x05, 0x06, 0x07, 0x04, 0x07, 0x04, 0x07, 0x07, 0x04
-	.byte	0x07, 0x04, 0x04, 0x07, 0x04, 0x05, 0x05, 0x07, 0x05, 0x05, 0x07, 0x05, 0x05, 0x07, 0x02, 0x02
-	.byte	0x02, 0x07, 0x01, 0x01, 0x01, 0x05, 0x07, 0x05, 0x05, 0x06, 0x05, 0x05, 0x04, 0x04, 0x04, 0x04
-	.byte	0x07, 0x05, 0x07, 0x07, 0x05, 0x05, 0x05, 0x07, 0x07, 0x07, 0x05, 0x07, 0x05, 0x05, 0x05, 0x07
-	.byte	0x07, 0x05, 0x07, 0x04, 0x04, 0x07, 0x05, 0x05, 0x07, 0x03, 0x06, 0x05, 0x06, 0x05, 0x05, 0x07
-	.byte	0x04, 0x07, 0x01, 0x07, 0x07, 0x02, 0x02, 0x02, 0x02, 0x05, 0x05, 0x05, 0x05, 0x07, 0x05, 0x05
-	.byte	0x05, 0x05, 0x02, 0x05, 0x05, 0x07, 0x07, 0x05, 0x05, 0x05, 0x02, 0x05, 0x05, 0x05, 0x05, 0x02
-	.byte	0x02, 0x02, 0x07, 0x01, 0x02, 0x04, 0x07
-
-	.balign	4
-m_fb_x:	.word	0
-m_fb_y:	.word	24
-
-fb_setcursor:			@ r0 = x, r1 = y
-	adr	r2, m_fb_x
-	str	r0, [r2]
-	str	r1, [r2, #4]
-	bx	lr
-
-fb_putc:			@ r0 = character
-	push	{r4-r11, lr}
-	adr	r4, m_fb_x
-	ldr	r5, [r4, #4]		@ y
-	ldr	r4, [r4]		@ x
-	cmp	r0, #10
-	beq	fb_nl
-	cmp	r0, #13
-	beq	fb_ret
-	cmp	r0, #32
-	blt	fb_ret
-	cmp	r0, #90
-	bgt	fb_ret
-	sub	r6, r0, #32
-	add	r6, r6, r6, lsl #2		@ *5
-	adr	r7, m_font
-	add	r7, r7, r6
-	mov	r8, #0			@ row
-fb_row:
-	ldrb	r9, [r7, r8]
-	mov	r10, #2			@ bit
-fb_bit:
-	mov	r0, #1
-	mov	r0, r0, lsl r10
-	tst	r9, r0
-	beq	fb_next
-	rsb	r0, r10, #2
-	add	r0, r0, r0, lsl #1		@ *3
-	add	r0, r0, r4
-	add	r1, r5, r8, lsl #1
-	add	r1, r1, r8			@ row * 3
-	call	fb_block
-fb_next:
-	subs	r10, r10, #1
-	bpl	fb_bit
-	add	r8, r8, #1
-	cmp	r8, #5
-	blt	fb_row
-	add	r4, r4, #18
-	cmp	r4, #1008
-	blt	fb_store
-fb_nl:
-	mov	r4, #0
-	add	r5, r5, #24
-fb_store:
-	adr	r6, m_fb_x
-	str	r4, [r6]
-	str	r5, [r6, #4]
-fb_ret:
-	pop	{r4-r11, pc}
-
-fb_block:			@ r0 = x, r1 = y; 3x3 white
-	push	{r4-r7, lr}
-	mov	r4, r0
-	mov	r5, r1
-	ldr	r6, =LOADER_FB_BASE
-	add	r6, r6, r5, lsl #12		@ y * 4096
-	add	r6, r6, r4, lsl #2
-	mov	r7, #3
-fb_bl_row:
-	mov	r0, #3
-	mov	r1, r6
-	ldr	r2, =0xffffffff
-fb_bl_col:
-	str	r2, [r1], #4
-	subs	r0, r0, #1
-	bne	fb_bl_col
-	add	r6, r6, #4096
+	@ Blit the centered portrait NetBSD flag logo (hybrid 16-color RLE).
+	adr	r0, logo_rle
+	adr	r2, logo_palette
+	ldr	r3, =(LOADER_FB_BASE + LOGO_RAW_Y0 * LOADER_FB_STRIDE + LOGO_RAW_X0 * 4)
+	mov	r4, r3
+	ldr	r5, =LOGO_RAW_W
+	ldr	r6, =LOGO_RAW_H
+.Llogo_tok:
+	ldrb	r7, [r0], #1
+	and	r8, r7, #0x0f
+	ldr	r8, [r2, r8, lsl #2]
+	tst	r7, #0x80
+	ldrbne	r7, [r0], #1
+	moveq	r7, r7, lsr #4
+	addeq	r7, r7, #1
+	cmp	r7, #0
+	beq	.Llogo_tok
+.Llogo_run:
+	str	r8, [r4], #4
+	subs	r5, r5, #1
+	bne	.Llogo_next
+	subs	r6, r6, #1
+	beq	.Llogo_done
+	add	r3, r3, #LOADER_FB_STRIDE
+	mov	r4, r3
+	ldr	r5, =LOGO_RAW_W
+.Llogo_next:
 	subs	r7, r7, #1
-	bne	fb_bl_row
-	pop	{r4-r7, pc}
-
-fb_hex:				@ r0 = value, eight digits
-	push	{r4-r6, lr}
-	mov	r4, r0
-	mov	r5, #28
-fb_hex_loop:
-	mov	r0, r4, lsr r5
-	and	r0, r0, #0xf
-	cmp	r0, #9
-	addgt	r0, r0, #55		@ 'A' - 10
-	addle	r0, r0, #48
-	call	fb_putc
-	subs	r5, r5, #4
-	bpl	fb_hex_loop
-	pop	{r4-r6, pc}
-
-fb_puts:			@ r0 = NUL-terminated string
-	push	{r4, lr}
-	mov	r4, r0
-fb_ps_loop:
-	ldrb	r0, [r4], #1
-	cmp	r0, #0
-	beq	fb_ps_done
-	call	fb_putc
-	b	fb_ps_loop
-fb_ps_done:
-	pop	{r4, pc}
+	bne	.Llogo_run
+	b	.Llogo_tok
+.Llogo_done:
+	pop	{r4-r9, pc}
 
 	.ltorg
+
+#include "a5-boot-logo.inc"

@@ -1,0 +1,49 @@
+# $NetBSD$
+#
+# APPLE_A5 -- NetBSD/evbarm bring-up kernel for Apple A5 (S5L8940X):
+# iPad 2 K93AP (iPad2,1) and K94AP (iPad2,2).
+#
+# Milestone 1: FDT boot, polled console from stdout-path, ramdisk root.
+# No interrupt controller yet, so nothing beyond the console attaches.
+
+include "arch/evbarm/conf/std.apple_a5"
+include "arch/evbarm/conf/files.apple_a5_boot"
+
+options 	SOC_APPLE_A5
+options 	MEMORY_DISK_IS_ROOT
+maxusers 64
+
+# Flattened device tree
+armfdt0		at root
+simplebus*	at fdt? pass 0
+fclock* at fdt? pass 1
+cpus*		at fdt? pass 0
+cpu*		at fdt? pass 0
+
+# Console: the s5l UART that iBoot leaves running
+appleintc* at fdt? pass 1
+
+exuart*	at fdt?	pass 4
+
+config		netbsd root on md0a dumps on md0b
+
+
+file-system FFS
+applea5wdog* at fdt?
+sdhc* at fdt?
+sdmmc* at sdmmcbus?
+bwfm* at sdmmc?
+applea5udc* at fdt?
+options INET
+pseudo-device bpfilter
+pseudo-device loop
+applea5clk* at fdt? pass 2
+
+# Framebuffer console (loader leaves the panel on)
+genfb* at fdt?
+wsdisplay* at wsemuldisplaydev?
+options WSEMUL_VT100
+options WSDISPLAY_DEFAULTSCREENS=1
+options WSDISPLAY_MULTICONS
+pseudo-device wsfont
+appleclcd* at fdt?

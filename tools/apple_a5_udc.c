@@ -1,27 +1,25 @@
 /* $NetBSD$ */
 
 /*-
- * Apple A5 (S5L8940X) DWC2 device controller and CDC-ECM network
- * function.
+ * Apple A5 (S5L8940X) DWC2 device controller with CDC-ECM Ethernet and
+ * CDC-ACM interactive TTY.
  *
- * NetBSD's imported dwctwo(4) driver is host-only.  This file is the
- * missing peripheral side: it drives the A5 DWC2 block in device mode,
- * answers standard and CDC control requests, and exposes one Ethernet
- * interface over the two bulk endpoints.  The PHY is left in the state
- * iBoot configured for the USB boot; the K93 ADT's device tune values
- * are documented in docs/netbsd-a5-boot-payload.md.
- *
- * This is deliberately a small, self-contained function rather than a
- * general USB gadget stack.  It supports one configuration with:
+ * NetBSD's imported dwctwo(4) driver is host-only.  This file drives the A5
+ * DWC2 block in peripheral mode, answers standard and CDC control requests,
+ * and exposes one multifunction configuration with two IAD-grouped functions:
  *
  *   EP0  control
- *   EP1  interrupt IN (CDC notifications, currently NAK)
- *   EP2  bulk OUT
- *   EP3  bulk IN
+ *   EP1  interrupt IN  (CDC-ECM NETWORK_CONNECTION notifications)
+ *   EP2  bulk OUT      (CDC-ECM Ethernet RX)
+ *   EP3  bulk IN       (CDC-ECM Ethernet TX)
+ *   EP4  interrupt IN  (CDC-ACM notifications, NAKed)
+ *   EP5  bulk IN       (CDC-ACM TTY TX -> /dev/ttyU0)
+ *   EP6  bulk OUT      (CDC-ACM TTY RX <- /dev/ttyU0)
  *
- * No DMA is used.  Frames are copied through the DWC2 FIFOs, which is
- * slow but removes the cache-coherency and descriptor-ring work from
- * the first bring-up.
+ * No DMA is used.  Packets are copied through the DWC2 FIFOs under sc_lock
+ * (IPL_USB), and all mbuf / network-stack and tty line-discipline callbacks
+ * run deferred in SOFTINT_NET / SOFTINT_SERIAL handlers to avoid lock-order
+ * inversions or allocations inside the hardware interrupt handler.
  */
 
 #include <sys/cdefs.h>
@@ -29,30 +27,39 @@ __KERNEL_RCSID(0, "$NetBSD$");
 
 #include <sys/param.h>
 #include <sys/bus.h>
+#include <sys/conf.h>
 #include <sys/device.h>
+#include <sys/fcntl.h>
+#include <sys/intr.h>
+#include <sys/kauth.h>
 #include <sys/kernel.h>
 #include <sys/kmem.h>
 #include <sys/mbuf.h>
 #include <sys/mutex.h>
+#include <sys/poll.h>
+#include <sys/proc.h>
 #include <sys/socket.h>
 #include <sys/systm.h>
+#include <sys/tty.h>
 
 #include <net/bpf.h>
 #include <net/if.h>
 #include <net/if_ether.h>
 
-#include <dev/cons.h>
 #include <dev/fdt/fdtvar.h>
 #include <dev/usb/usb.h>
 #include <dev/usb/usbdi.h>
 
+#include "ioconf.h"
+
 #define	A5_DWC2_SIZE		0x10000
 #define	A5_DWC2_MAX_FRAME	(ETHER_MAX_LEN + ETHER_VLAN_ENCAP_LEN)
 #define	A5_DWC2_RX_MAX		2048
+#define	A5_DWC2_RX_SLOTS	8
 #define	A5_DWC2_EP0_MPS		64
 #define	A5_DWC2_BULK_MPS	512
-#define	A5_DWC2_ACM_MPS		64
-#define	A5_ACM_RX_MAX		256
+#define	A5_ACM_RX_MAX		2048
+#define	A5_ACM_CMAJOR		113
 
 /* A5 PMGR USB power-state gates and OTG PHY (inside arm-io 0x30000000). */
 #define	A5_PMGR_PA		0x3f100000
@@ -92,17 +99,17 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #define	DWC2_DAINT		0x818
 #define	DWC2_DAINTMSK		0x81c
 #define	DWC2_DVBUSDIS		0x828
-#define	DWC2_DVBUSPULSE	0x82c
+#define	DWC2_DVBUSPULSE		0x82c
 #define	DWC2_DIEPTXF(n)		(0x104 + ((n) - 1) * 4)
 
 #define	DWC2_DIEPCTL(n)		(0x900 + ((n) * 0x20))
 #define	DWC2_DIEPINT(n)		(0x908 + ((n) * 0x20))
-#define	DWC2_DIEPTSIZ(n)		(0x910 + ((n) * 0x20))
+#define	DWC2_DIEPTSIZ(n)	(0x910 + ((n) * 0x20))
 #define	DWC2_DIEPDMA(n)		(0x914 + ((n) * 0x20))
 #define	DWC2_DTXFSTS(n)		(0x918 + ((n) * 0x20))
 #define	DWC2_DOEPCTL(n)		(0xb00 + ((n) * 0x20))
 #define	DWC2_DOEPINT(n)		(0xb08 + ((n) * 0x20))
-#define	DWC2_DOEPTSIZ(n)		(0xb10 + ((n) * 0x20))
+#define	DWC2_DOEPTSIZ(n)	(0xb10 + ((n) * 0x20))
 #define	DWC2_DOEPDMA(n)		(0xb14 + ((n) * 0x20))
 #define	DWC2_PCGCTL		0xe00
 #define	DWC2_FIFO(n)		(0x1000 + ((n) * 0x1000))
@@ -132,8 +139,8 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #define	GINTSTS_CURMODE_HOST	(1U << 0)
 #define	GINTSTS_WKUPINT		(1U << 31)
 #define	GINTSTS_USBSUSP		(1U << 11)
-#define	GINTSTS_ERLYSUSP		(1U << 10)
-#define	GINTSTS_ENUMDONE		(1U << 13)
+#define	GINTSTS_ERLYSUSP	(1U << 10)
+#define	GINTSTS_ENUMDONE	(1U << 13)
 #define	GINTSTS_USBRST		(1U << 12)
 #define	GINTSTS_RXFLVL		(1U << 4)
 #define	GINTSTS_IEPINT		(1U << 18)
@@ -141,6 +148,9 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #define	GINTSTS_GOUTNAKEFF	(1U << 7)
 #define	GINTSTS_SOF		(1U << 3)
 #define	GINTSTS_MODEMIS		(1U << 1)
+#define	GINTSTS_W1C_MASK	(GINTSTS_WKUPINT | GINTSTS_USBSUSP | \
+				 GINTSTS_ERLYSUSP | GINTSTS_ENUMDONE | \
+				 GINTSTS_USBRST | GINTSTS_SOF | GINTSTS_MODEMIS)
 
 /* DCFG / DCTL / DSTS. */
 #define	DCFG_DEVADDR_MASK	(0x7fU << 4)
@@ -155,7 +165,7 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #define	DCTL_SGNPINNAK		(1U << 7)
 #define	DCTL_SFTDISCON		(1U << 1)
 #define	DSTS_ENUMSPD_MASK	(0x3U << 1)
-#define	DSTS_ENUMSPD_FS		(1U << 1)
+#define	DSTS_ENUMSPD_HS		0U
 
 /* DAINT / endpoint interrupts. */
 #define	DAINT_INEP(n)		(1U << (n))
@@ -219,25 +229,51 @@ struct apple_a5_udc_softc {
 	bus_size_t		sc_bsz;
 	void			*sc_ih;
 	int			sc_phandle;
+	kmutex_t		sc_lock;
 
+	/* CDC-ECM Ethernet state */
 	struct ethercom		sc_ec;
 	uint8_t			sc_mac[ETHER_ADDR_LEN];
 	uint8_t			*sc_tx_buf;
 	uint8_t			*sc_rx_buf;
+	uint8_t			*sc_rx_ring;
+	size_t			sc_rx_ring_len[A5_DWC2_RX_SLOTS];
+	u_int			sc_rx_ring_head;
+	u_int			sc_rx_ring_tail;
+	void			*sc_net_si;
 	size_t			sc_rx_len;
+	bool			sc_rx_overflow;
 	bool			sc_tx_busy;
 	bool			sc_tx_zlp;
+	bool			sc_tx_kick;
+	bool			sc_ecm_running;
+	bool			sc_link_up;
+	bool			sc_link_dirty;
+	bool			sc_notify_busy;
+	bool			sc_notify_dirty;
+	bool			sc_notify_link;
+	uint32_t		sc_ecm_gen;
 	bool			sc_configured;
+	u_int			sc_bulk_mps;
 	uint8_t			sc_address;
 	uint8_t			sc_config;
 	uint8_t			sc_alt;
 
+	/* CDC-ACM TTY state */
+	struct tty		*sc_tty;
+	void			*sc_acm_si;
 	bool			sc_acm_ready;
+	bool			sc_acm_reset;
+	bool			sc_acm_rx_paused;
+	bool			sc_acm_tx_busy;
+	bool			sc_acm_tx_kick;
 	uint8_t			sc_acm_rx[A5_ACM_RX_MAX];
 	u_int			sc_acm_head;
 	u_int			sc_acm_tail;
+	uint8_t			sc_acm_tx_buf[512];
 	uint8_t			sc_line_coding[7];
 
+	/* EP0 control state */
 	uint8_t			sc_setup[8];
 	bool			sc_setup_pending;
 	uint8_t			sc_ep0_buf[256];
@@ -270,8 +306,42 @@ static int	apple_a5_udc_init(struct ifnet *);
 static void	apple_a5_udc_stop(struct ifnet *, int);
 static int	apple_a5_udc_ioctl(struct ifnet *, u_long, void *);
 static int	apple_a5_udc_intr(void *);
-static void	apple_a5_udc_rx_fifo(struct apple_a5_udc_softc *);
-static void	apple_a5_udc_console_install(struct apple_a5_udc_softc *);
+static void	apple_a5_udc_net_softintr(void *);
+static void	apple_a5_udc_acm_softintr(void *);
+static void	apple_a5_udc_rx_fifo(struct apple_a5_udc_softc *, bool *);
+static void	apple_a5_udc_notify_link_locked(struct apple_a5_udc_softc *,
+		    bool);
+static void	apple_a5_udc_sync_link_locked(struct apple_a5_udc_softc *,
+		    bool *, bool);
+
+static void	apple_a5_udc_tty_start(struct tty *);
+static int	apple_a5_udc_tty_param(struct tty *, struct termios *);
+
+static dev_type_open(apple_a5_udc_tty_open);
+static dev_type_close(apple_a5_udc_tty_close);
+static dev_type_read(apple_a5_udc_tty_read);
+static dev_type_write(apple_a5_udc_tty_write);
+static dev_type_ioctl(apple_a5_udc_tty_ioctl);
+static dev_type_stop(apple_a5_udc_tty_stop);
+static dev_type_tty(apple_a5_udc_tty_tty);
+static dev_type_poll(apple_a5_udc_tty_poll);
+
+static const struct cdevsw apple_a5_udc_cdevsw = {
+	.d_open = apple_a5_udc_tty_open,
+	.d_close = apple_a5_udc_tty_close,
+	.d_read = apple_a5_udc_tty_read,
+	.d_write = apple_a5_udc_tty_write,
+	.d_ioctl = apple_a5_udc_tty_ioctl,
+	.d_stop = apple_a5_udc_tty_stop,
+	.d_tty = apple_a5_udc_tty_tty,
+	.d_poll = apple_a5_udc_tty_poll,
+	.d_mmap = nommap,
+	.d_kqfilter = ttykqfilter,
+	.d_discard = nodiscard,
+	.d_flag = D_TTY
+};
+
+static int apple_a5_udc_cmajor = -1;
 
 static void
 apple_a5_udc_delay(u_int us)
@@ -422,9 +492,6 @@ apple_a5_udc_string(struct apple_a5_udc_softc *sc, int index, uint8_t *buf,
  *
  *   0/1  CDC ECM   control + data interfaces, EP1 notify, EP2/EP3 bulk
  *   2/3  CDC ACM   control + data interfaces, EP4 notify, EP5/EP6 bulk
- *
- * The ACM data endpoints carry the kernel console when a host is attached;
- * the interface is declared even when nothing is plugged in.
  */
 static const uint8_t apple_a5_udc_config[] = {
 	9, 2, 0x9a, 0x00, 4, 1, 0, 0x80, 0x32,
@@ -456,6 +523,29 @@ static const uint8_t apple_a5_udc_config[] = {
 CTASSERT(sizeof(apple_a5_udc_config) <=
     sizeof(((struct apple_a5_udc_softc *)0)->sc_ep0_buf));
 
+/* Build configuration descriptor matching the negotiated HS/FS bulk MPS. */
+static void
+apple_a5_udc_build_config(struct apple_a5_udc_softc *sc, uint8_t *dst)
+{
+	const u_int mps = sc->sc_bulk_mps;
+	size_t off = 0;
+
+	memcpy(dst, apple_a5_udc_config, sizeof(apple_a5_udc_config));
+	while (off + 2 <= sizeof(apple_a5_udc_config)) {
+		const uint8_t dlen = dst[off];
+		const uint8_t dtype = dst[off + 1];
+
+		if (dlen < 2 || off + dlen > sizeof(apple_a5_udc_config))
+			break;
+		if (dtype == UDESC_ENDPOINT && dlen >= 7 &&
+		    (dst[off + 3] & 0x03) == 0x02) {
+			dst[off + 4] = (uint8_t)(mps & 0xffU);
+			dst[off + 5] = (uint8_t)((mps >> 8) & 0xffU);
+		}
+		off += dlen;
+	}
+}
+
 /* Two IADs need the multifunction device class. */
 static const uint8_t apple_a5_udc_device[] = {
 	18, 1, 0x00, 0x02, 0xef, 0x02, 0x01, 64,
@@ -464,11 +554,23 @@ static const uint8_t apple_a5_udc_device[] = {
 };
 
 static void
+apple_a5_udc_arm_ecm_out(struct apple_a5_udc_softc *sc)
+{
+	const u_int mps = sc->sc_bulk_mps;
+	const u_int pkts = howmany(A5_DWC2_RX_MAX, mps);
+
+	WR4(sc, DWC2_DOEPTSIZ(2),
+	    DXEPTSIZ_PKTCNT(pkts) | DXEPTSIZ_XFERSIZE(A5_DWC2_RX_MAX));
+	SET4(sc, DWC2_DOEPCTL(2), DXEPCTL_EPENA | DXEPCTL_CNAK);
+}
+
+static void
 apple_a5_udc_arm_acm_out(struct apple_a5_udc_softc *sc)
 {
 
+	sc->sc_acm_rx_paused = false;
 	WR4(sc, DWC2_DOEPTSIZ(6),
-	    DXEPTSIZ_PKTCNT(1) | DXEPTSIZ_XFERSIZE(A5_DWC2_ACM_MPS));
+	    DXEPTSIZ_PKTCNT(1) | DXEPTSIZ_XFERSIZE(sc->sc_bulk_mps));
 	SET4(sc, DWC2_DOEPCTL(6), DXEPCTL_EPENA | DXEPCTL_CNAK);
 }
 
@@ -506,12 +608,14 @@ apple_a5_udc_flush_txfifo(struct apple_a5_udc_softc *sc, u_int fifo)
 	return ETIMEDOUT;
 }
 
-static void
+static int
 apple_a5_udc_quiesce_in_ep(struct apple_a5_udc_softc *sc, u_int ep, u_int fifo)
 {
-	int i;
+	int i, error = 0;
 
 	if ((RD4(sc, DWC2_DIEPCTL(ep)) & DXEPCTL_EPENA) != 0) {
+		bool disabled = false;
+
 		SET4(sc, DWC2_DIEPCTL(ep), DXEPCTL_SNAK);
 		for (i = 0; i < 1000; i++) {
 			if ((RD4(sc, DWC2_DIEPINT(ep)) &
@@ -522,26 +626,33 @@ apple_a5_udc_quiesce_in_ep(struct apple_a5_udc_softc *sc, u_int ep, u_int fifo)
 		SET4(sc, DWC2_DIEPCTL(ep), DXEPCTL_EPDIS | DXEPCTL_SNAK);
 		for (i = 0; i < 1000; i++) {
 			if ((RD4(sc, DWC2_DIEPINT(ep)) &
-			    DXEPINT_EPDISBLD) != 0)
+			    DXEPINT_EPDISBLD) != 0) {
+				disabled = true;
 				break;
+			}
 			apple_a5_udc_delay(1);
 		}
+		if (!disabled && (RD4(sc, DWC2_DIEPCTL(ep)) & DXEPCTL_EPENA))
+			error = ETIMEDOUT;
 	}
-	apple_a5_udc_flush_txfifo(sc, fifo);
+	if (apple_a5_udc_flush_txfifo(sc, fifo) != 0 && error == 0)
+		error = ETIMEDOUT;
 	WR4(sc, DWC2_DIEPINT(ep), 0xffffffff);
+	return error;
 }
 
-static void
-apple_a5_udc_quiesce_out_ep(struct apple_a5_udc_softc *sc, u_int ep)
+static int
+apple_a5_udc_quiesce_out_ep(struct apple_a5_udc_softc *sc, u_int ep,
+    bool *need_acm_si)
 {
-	bool got_nak = false;
-	int i;
+	bool got_nak = false, disabled = false;
+	int i, error = 0;
 
 	if ((RD4(sc, DWC2_DOEPCTL(ep)) & DXEPCTL_EPENA) != 0) {
 		SET4(sc, DWC2_DCTL, DCTL_SGOUTNAK);
 		for (i = 0; i < 1000; i++) {
 			if ((RD4(sc, DWC2_GINTSTS) & GINTSTS_RXFLVL) != 0)
-				apple_a5_udc_rx_fifo(sc);
+				apple_a5_udc_rx_fifo(sc, need_acm_si);
 			if ((RD4(sc, DWC2_GINTSTS) & GINTSTS_GOUTNAKEFF) != 0) {
 				got_nak = true;
 				break;
@@ -554,144 +665,213 @@ apple_a5_udc_quiesce_out_ep(struct apple_a5_udc_softc *sc, u_int ep)
 			for (i = 0; i < 1000; i++) {
 				if ((RD4(sc, DWC2_GINTSTS) &
 				    GINTSTS_RXFLVL) != 0)
-					apple_a5_udc_rx_fifo(sc);
+					apple_a5_udc_rx_fifo(sc, need_acm_si);
 				if ((RD4(sc, DWC2_DOEPINT(ep)) &
-				    DXEPINT_EPDISBLD) != 0)
+				    DXEPINT_EPDISBLD) != 0) {
+					disabled = true;
 					break;
+				}
 				apple_a5_udc_delay(1);
 			}
 		}
 		SET4(sc, DWC2_DCTL, DCTL_CGOUTNAK);
+		if (!got_nak ||
+		    (!disabled && (RD4(sc, DWC2_DOEPCTL(ep)) & DXEPCTL_EPENA)))
+			error = ETIMEDOUT;
 	}
 	WR4(sc, DWC2_DOEPINT(ep), 0xffffffff);
+	return error;
 }
 
+/*
+ * Send a USB CDC-ECM NETWORK_CONNECTION notification on EP1 (interrupt IN).
+ * Caller holds sc_lock.
+ */
 static void
-apple_a5_udc_configure_ecm_data(struct apple_a5_udc_softc *sc)
+apple_a5_udc_notify_link_locked(struct apple_a5_udc_softc *sc, bool up)
 {
+	uint32_t w0, w1;
 
-	apple_a5_udc_quiesce_out_ep(sc, 2);
-	apple_a5_udc_quiesce_in_ep(sc, 3, 3);
+	KASSERT(mutex_owned(&sc->sc_lock));
+
+	sc->sc_notify_link = up;
+	if (!sc->sc_configured)
+		return;
+	if (sc->sc_notify_busy ||
+	    (RD4(sc, DWC2_DIEPCTL(1)) & DXEPCTL_EPENA) != 0) {
+		sc->sc_notify_dirty = true;
+		return;
+	}
+	if ((RD4(sc, DWC2_DTXFSTS(1)) & 0xffffU) < 2) {
+		sc->sc_notify_dirty = true;
+		return;
+	}
+
+	/*
+	 * CDC-ECM 1.2 NETWORK_CONNECTION (0x00):
+	 * bmRequestType=0xa1, bNotification=0x00, wValue=up?1:0,
+	 * wIndex=0 (ECM control interface), wLength=0.
+	 */
+	w0 = 0x000000a1U | (up ? (1U << 16) : 0U);
+	w1 = 0;
+	sc->sc_notify_dirty = false;
+	sc->sc_notify_busy = true;
+	WR4(sc, DWC2_DIEPTSIZ(1), DXEPTSIZ_PKTCNT(1) | DXEPTSIZ_XFERSIZE(8));
+	SET4(sc, DWC2_DIEPCTL(1), DXEPCTL_EPENA | DXEPCTL_CNAK);
+	WR4(sc, DWC2_FIFO(1), w0);
+	WR4(sc, DWC2_FIFO(1), w1);
+}
+
+/*
+ * Synchronize both the local NetBSD interface link state and the USB host's
+ * CDC-ECM NETWORK_CONNECTION state from (configured && alt == 1 && running).
+ * Caller holds sc_lock.
+ */
+static void
+apple_a5_udc_sync_link_locked(struct apple_a5_udc_softc *sc, bool *need_net_si,
+    bool force_notify)
+{
+	const bool up = sc->sc_configured && sc->sc_alt == 1 &&
+	    sc->sc_ecm_running;
+
+	KASSERT(mutex_owned(&sc->sc_lock));
+
+	if (up != sc->sc_link_up) {
+		sc->sc_link_up = up;
+		sc->sc_link_dirty = true;
+		*need_net_si = true;
+		apple_a5_udc_notify_link_locked(sc, up);
+	} else if (force_notify && sc->sc_configured) {
+		apple_a5_udc_notify_link_locked(sc, up);
+	}
+}
+
+static int
+apple_a5_udc_configure_ecm_data(struct apple_a5_udc_softc *sc,
+    bool *need_net_si, bool *need_acm_si)
+{
+	int err2, err3;
+
+	err2 = apple_a5_udc_quiesce_out_ep(sc, 2, need_acm_si);
+	err3 = apple_a5_udc_quiesce_in_ep(sc, 3, 3);
+	sc->sc_ecm_gen++;
 	sc->sc_tx_busy = false;
 	sc->sc_tx_zlp = false;
 	sc->sc_rx_len = 0;
+	sc->sc_rx_overflow = false;
+	if (err2 != 0 || err3 != 0) {
+		sc->sc_alt = 0;
+		WR4(sc, DWC2_DOEPCTL(2), 0);
+		WR4(sc, DWC2_DIEPCTL(3), 0);
+		(void)apple_a5_udc_flush_rxfifo(sc);
+		apple_a5_udc_sync_link_locked(sc, need_net_si, true);
+		return ETIMEDOUT;
+	}
 
 	if (sc->sc_alt == 0) {
 		WR4(sc, DWC2_DOEPCTL(2), 0);
 		WR4(sc, DWC2_DIEPCTL(3), 0);
-		return;
+		apple_a5_udc_sync_link_locked(sc, need_net_si, true);
+		return 0;
 	}
 
 	/* EP2: bulk OUT, one 2048-byte transfer window. */
 	WR4(sc, DWC2_DOEPCTL(2),
-	    DXEPCTL_MPS(A5_DWC2_BULK_MPS) | DXEPCTL_EPTYPE_BULK |
+	    DXEPCTL_MPS(sc->sc_bulk_mps) | DXEPCTL_EPTYPE_BULK |
 	    DXEPCTL_USBACTEP | DXEPCTL_SETD0PID);
-	WR4(sc, DWC2_DOEPTSIZ(2),
-	    DXEPTSIZ_PKTCNT(4) | DXEPTSIZ_XFERSIZE(A5_DWC2_RX_MAX));
-	SET4(sc, DWC2_DOEPCTL(2), DXEPCTL_EPENA | DXEPCTL_CNAK);
+	apple_a5_udc_arm_ecm_out(sc);
 
 	/* EP3: bulk IN, one frame at a time. */
 	WR4(sc, DWC2_DIEPCTL(3),
-	    DXEPCTL_MPS(A5_DWC2_BULK_MPS) | DXEPCTL_EPTYPE_BULK |
+	    DXEPCTL_MPS(sc->sc_bulk_mps) | DXEPCTL_EPTYPE_BULK |
 	    DXEPCTL_TXFNUM(3) | DXEPCTL_USBACTEP | DXEPCTL_SETD0PID);
+
+	apple_a5_udc_sync_link_locked(sc, need_net_si, true);
+	return 0;
 }
 
-static void
-apple_a5_udc_configure_endpoints(struct apple_a5_udc_softc *sc)
+static int
+apple_a5_udc_configure_endpoints(struct apple_a5_udc_softc *sc,
+    bool *need_net_si, bool *need_acm_si)
 {
+	int err = 0;
 
 	/* Quiesce any active non-control endpoints (e.g. repeated SET_CONFIG). */
-	apple_a5_udc_quiesce_in_ep(sc, 1, 1);
-	apple_a5_udc_quiesce_in_ep(sc, 4, 4);
-	apple_a5_udc_quiesce_in_ep(sc, 5, 5);
-	apple_a5_udc_quiesce_out_ep(sc, 6);
+	err |= apple_a5_udc_quiesce_in_ep(sc, 1, 1);
+	err |= apple_a5_udc_quiesce_in_ep(sc, 4, 4);
+	err |= apple_a5_udc_quiesce_in_ep(sc, 5, 5);
+	err |= apple_a5_udc_quiesce_out_ep(sc, 6, need_acm_si);
+	if (err != 0) {
+		(void)apple_a5_udc_flush_rxfifo(sc);
+		return ETIMEDOUT;
+	}
+	sc->sc_notify_busy = false;
+	sc->sc_notify_dirty = false;
+	sc->sc_acm_tx_busy = false;
 
-	/* EP1: interrupt IN, one 16-byte notification packet. */
+	/* EP1: interrupt IN, 16-byte CDC-ECM notifications. */
 	WR4(sc, DWC2_DIEPCTL(1),
 	    DXEPCTL_MPS(16) | DXEPCTL_EPTYPE_INT |
 	    DXEPCTL_TXFNUM(1) | DXEPCTL_USBACTEP | DXEPCTL_SETD0PID);
 
-	/* EP4: interrupt IN, ACM notifications (never sent, NAKed). */
+	/* EP4: interrupt IN, ACM notifications (NAKed). */
 	WR4(sc, DWC2_DIEPCTL(4),
 	    DXEPCTL_MPS(16) | DXEPCTL_EPTYPE_INT |
 	    DXEPCTL_TXFNUM(4) | DXEPCTL_USBACTEP | DXEPCTL_SETD0PID);
 
-	/* EP5: bulk IN, the console's transmit path. */
+	/* EP5: bulk IN, CDC-ACM TTY transmit path. */
 	WR4(sc, DWC2_DIEPCTL(5),
-	    DXEPCTL_MPS(A5_DWC2_BULK_MPS) | DXEPCTL_EPTYPE_BULK |
+	    DXEPCTL_MPS(sc->sc_bulk_mps) | DXEPCTL_EPTYPE_BULK |
 	    DXEPCTL_TXFNUM(5) | DXEPCTL_USBACTEP | DXEPCTL_SETD0PID);
 
-	/* EP6: bulk OUT, the console's receive path. */
+	/* EP6: bulk OUT, CDC-ACM TTY receive path. */
 	WR4(sc, DWC2_DOEPCTL(6),
-	    DXEPCTL_MPS(A5_DWC2_BULK_MPS) | DXEPCTL_EPTYPE_BULK |
+	    DXEPCTL_MPS(sc->sc_bulk_mps) | DXEPCTL_EPTYPE_BULK |
 	    DXEPCTL_USBACTEP | DXEPCTL_SETD0PID);
 	apple_a5_udc_arm_acm_out(sc);
 
-	apple_a5_udc_configure_ecm_data(sc);
+	return apple_a5_udc_configure_ecm_data(sc, need_net_si, need_acm_si);
 }
 
 static void
-apple_a5_udc_disable_endpoints(struct apple_a5_udc_softc *sc)
+apple_a5_udc_disable_endpoints(struct apple_a5_udc_softc *sc,
+    bool *need_net_si, bool *need_acm_si)
 {
 
-	apple_a5_udc_quiesce_out_ep(sc, 2);
-	apple_a5_udc_quiesce_in_ep(sc, 3, 3);
-	apple_a5_udc_quiesce_in_ep(sc, 5, 5);
-	apple_a5_udc_quiesce_out_ep(sc, 6);
+	(void)apple_a5_udc_quiesce_in_ep(sc, 1, 1);
+	(void)apple_a5_udc_quiesce_out_ep(sc, 2, need_acm_si);
+	(void)apple_a5_udc_quiesce_in_ep(sc, 3, 3);
+	(void)apple_a5_udc_quiesce_in_ep(sc, 4, 4);
+	(void)apple_a5_udc_quiesce_in_ep(sc, 5, 5);
+	(void)apple_a5_udc_quiesce_out_ep(sc, 6, need_acm_si);
 	WR4(sc, DWC2_DIEPCTL(1), 0);
 	WR4(sc, DWC2_DOEPCTL(2), 0);
 	WR4(sc, DWC2_DIEPCTL(3), 0);
 	WR4(sc, DWC2_DIEPCTL(4), 0);
 	WR4(sc, DWC2_DIEPCTL(5), 0);
 	WR4(sc, DWC2_DOEPCTL(6), 0);
-	sc->sc_acm_ready = false;
+	sc->sc_ecm_gen++;
 	sc->sc_configured = false;
+	sc->sc_alt = 0;
+	sc->sc_notify_busy = false;
+	sc->sc_notify_dirty = false;
 	sc->sc_tx_busy = false;
 	sc->sc_tx_zlp = false;
 	sc->sc_rx_len = 0;
-}
+	sc->sc_rx_overflow = false;
+	apple_a5_udc_sync_link_locked(sc, need_net_si, false);
 
-static void
-apple_a5_udc_tx(struct apple_a5_udc_softc *sc, struct mbuf *m)
-{
-	struct ifnet * const ifp = &sc->sc_ec.ec_if;
-	size_t len, words;
-	u_int packets, i;
-
-	len = m_length(m);
-	if (len > A5_DWC2_MAX_FRAME || len > 2048) {
-		sc->sc_tx_errors++;
-		m_freem(m);
-		return;
+	/* Discard stale ACM bytes and wake any waiting TTY writer/closer. */
+	if (sc->sc_acm_ready || sc->sc_acm_tx_busy ||
+	    sc->sc_acm_head != sc->sc_acm_tail) {
+		sc->sc_acm_reset = true;
+		*need_acm_si = true;
 	}
-
-	bpf_mtap(ifp, m, BPF_D_OUT);
-	m_copydata(m, 0, len, sc->sc_tx_buf);
-	m_freem(m);
-
-	if (len < ETHER_MIN_LEN) {
-		memset(sc->sc_tx_buf + len, 0, ETHER_MIN_LEN - len);
-		len = ETHER_MIN_LEN;
-	}
-
-	packets = howmany(len, A5_DWC2_BULK_MPS);
-	words = howmany(len, 4);
-	if ((RD4(sc, DWC2_DTXFSTS(3)) & 0xffffU) < words) {
-		sc->sc_tx_errors++;
-		return;
-	}
-	sc->sc_tx_zlp = (len % A5_DWC2_BULK_MPS) == 0;
-	WR4(sc, DWC2_DIEPTSIZ(3),
-	    DXEPTSIZ_PKTCNT(packets) | DXEPTSIZ_XFERSIZE(len));
-	SET4(sc, DWC2_DIEPCTL(3), DXEPCTL_EPENA | DXEPCTL_CNAK);
-	for (i = 0; i < words; i++) {
-		uint32_t v = 0;
-		const size_t n = MIN(4, len - i * 4);
-		memcpy(&v, sc->sc_tx_buf + i * 4, n);
-		WR4(sc, DWC2_FIFO(3), v);
-	}
-	sc->sc_tx_busy = true;
-	sc->sc_tx_packets++;
+	sc->sc_acm_ready = false;
+	sc->sc_acm_tx_busy = false;
+	sc->sc_acm_rx_paused = false;
+	sc->sc_acm_head = 0;
+	sc->sc_acm_tail = 0;
 }
 
 static void
@@ -699,27 +879,96 @@ apple_a5_udc_start(struct ifnet *ifp)
 {
 	struct apple_a5_udc_softc * const sc = ifp->if_softc;
 	struct mbuf *m;
-
-	if (!sc->sc_configured || sc->sc_alt == 0 || sc->sc_tx_busy ||
-	    (ifp->if_flags & IFF_RUNNING) == 0)
-		return;
+	uint32_t gen;
+	size_t len, words;
+	u_int packets, i;
 
 	for (;;) {
+		mutex_enter(&sc->sc_lock);
+		if (!sc->sc_configured || sc->sc_alt == 0 || sc->sc_tx_busy ||
+		    !sc->sc_ecm_running) {
+			mutex_exit(&sc->sc_lock);
+			return;
+		}
+		sc->sc_tx_busy = true;
+		gen = sc->sc_ecm_gen;
+		mutex_exit(&sc->sc_lock);
+
 		IFQ_DEQUEUE(&ifp->if_snd, m);
-		if (m == NULL)
-			break;
-		apple_a5_udc_tx(sc, m);
-		if (sc->sc_tx_busy)
-			break;
+		if (m == NULL) {
+			mutex_enter(&sc->sc_lock);
+			if (sc->sc_ecm_gen == gen)
+				sc->sc_tx_busy = false;
+			mutex_exit(&sc->sc_lock);
+			return;
+		}
+
+		len = m_length(m);
+		if (len > A5_DWC2_MAX_FRAME || len > 2048) {
+			m_freem(m);
+			mutex_enter(&sc->sc_lock);
+			sc->sc_tx_errors++;
+			if (sc->sc_ecm_gen == gen)
+				sc->sc_tx_busy = false;
+			mutex_exit(&sc->sc_lock);
+			continue;
+		}
+
+		bpf_mtap(ifp, m, BPF_D_OUT);
+		m_copydata(m, 0, len, sc->sc_tx_buf);
+		m_freem(m);
+
+		if (len < ETHER_MIN_LEN) {
+			memset(sc->sc_tx_buf + len, 0, ETHER_MIN_LEN - len);
+			len = ETHER_MIN_LEN;
+		}
+
+		mutex_enter(&sc->sc_lock);
+		if (sc->sc_ecm_gen != gen || !sc->sc_configured ||
+		    sc->sc_alt == 0 || !sc->sc_ecm_running) {
+			if (sc->sc_ecm_gen == gen)
+				sc->sc_tx_busy = false;
+			mutex_exit(&sc->sc_lock);
+			return;
+		}
+
+		packets = howmany(len, sc->sc_bulk_mps);
+		words = howmany(len, 4);
+		if ((RD4(sc, DWC2_DTXFSTS(3)) & 0xffffU) < words) {
+			sc->sc_tx_errors++;
+			sc->sc_tx_busy = false;
+			mutex_exit(&sc->sc_lock);
+			return;
+		}
+		sc->sc_tx_zlp = (len % sc->sc_bulk_mps) == 0;
+		WR4(sc, DWC2_DIEPTSIZ(3),
+		    DXEPTSIZ_PKTCNT(packets) | DXEPTSIZ_XFERSIZE(len));
+		SET4(sc, DWC2_DIEPCTL(3), DXEPCTL_EPENA | DXEPCTL_CNAK);
+		for (i = 0; i < words; i++) {
+			uint32_t v = 0;
+			const size_t n = MIN(4, len - i * 4);
+			memcpy(&v, sc->sc_tx_buf + i * 4, n);
+			WR4(sc, DWC2_FIFO(3), v);
+		}
+		sc->sc_tx_packets++;
+		mutex_exit(&sc->sc_lock);
+		return;
 	}
 }
 
 static int
 apple_a5_udc_init(struct ifnet *ifp)
 {
+	struct apple_a5_udc_softc * const sc = ifp->if_softc;
+	bool need_net_si = false;
 
 	ifp->if_flags |= IFF_RUNNING;
-	if_link_state_change(ifp, LINK_STATE_UP);
+	mutex_enter(&sc->sc_lock);
+	sc->sc_ecm_running = true;
+	apple_a5_udc_sync_link_locked(sc, &need_net_si, true);
+	mutex_exit(&sc->sc_lock);
+	if (need_net_si && sc->sc_net_si != NULL)
+		softint_schedule(sc->sc_net_si);
 	apple_a5_udc_start(ifp);
 	return 0;
 }
@@ -727,9 +976,17 @@ apple_a5_udc_init(struct ifnet *ifp)
 static void
 apple_a5_udc_stop(struct ifnet *ifp, int disable)
 {
+	struct apple_a5_udc_softc * const sc = ifp->if_softc;
+	bool need_net_si = false;
 
 	(void)disable;
 	ifp->if_flags &= ~IFF_RUNNING;
+	mutex_enter(&sc->sc_lock);
+	sc->sc_ecm_running = false;
+	apple_a5_udc_sync_link_locked(sc, &need_net_si, true);
+	mutex_exit(&sc->sc_lock);
+	if (need_net_si && sc->sc_net_si != NULL)
+		softint_schedule(sc->sc_net_si);
 }
 
 static int
@@ -739,33 +996,163 @@ apple_a5_udc_ioctl(struct ifnet *ifp, u_long cmd, void *data)
 	return ether_ioctl(ifp, cmd, data);
 }
 
+/*
+ * Queue a completed CDC-ECM frame from the ISR into sc_rx_ring for deferred
+ * delivery in SOFTINT_NET.  Caller holds sc_lock.
+ */
 static void
-apple_a5_udc_rx_frame(struct apple_a5_udc_softc *sc)
+apple_a5_udc_rx_frame_locked(struct apple_a5_udc_softc *sc, bool *need_net_si)
 {
-	struct ifnet * const ifp = &sc->sc_ec.ec_if;
-	struct mbuf *m;
+	u_int slot;
 
-	if (sc->sc_rx_len < ETHER_HDR_LEN || sc->sc_rx_len > A5_DWC2_MAX_FRAME) {
+	KASSERT(mutex_owned(&sc->sc_lock));
+
+	if (sc->sc_rx_overflow || sc->sc_rx_len < ETHER_HDR_LEN ||
+	    sc->sc_rx_len > A5_DWC2_MAX_FRAME) {
+		if (sc->sc_rx_overflow || sc->sc_rx_len > 0)
+			sc->sc_rx_errors++;
+		sc->sc_rx_len = 0;
+		sc->sc_rx_overflow = false;
+		return;
+	}
+
+	if (sc->sc_rx_ring_head - sc->sc_rx_ring_tail >= A5_DWC2_RX_SLOTS) {
 		sc->sc_rx_errors++;
 		sc->sc_rx_len = 0;
 		return;
 	}
 
-	m = m_getcl(M_NOWAIT, MT_DATA, M_PKTHDR);
-	if (m == NULL) {
-		sc->sc_rx_errors++;
-		sc->sc_rx_len = 0;
-		return;
-	}
-	memcpy(mtod(m, void *), sc->sc_rx_buf, sc->sc_rx_len);
-	m->m_pkthdr.len = m->m_len = sc->sc_rx_len;
+	slot = sc->sc_rx_ring_head % A5_DWC2_RX_SLOTS;
+	memcpy(sc->sc_rx_ring + slot * A5_DWC2_RX_MAX, sc->sc_rx_buf,
+	    sc->sc_rx_len);
+	sc->sc_rx_ring_len[slot] = sc->sc_rx_len;
+	sc->sc_rx_ring_head++;
 	sc->sc_rx_len = 0;
 	sc->sc_rx_packets++;
-	if_percpuq_enqueue(ifp->if_percpuq, m);
+	*need_net_si = true;
 }
 
 static void
-apple_a5_udc_handle_setup(struct apple_a5_udc_softc *sc)
+apple_a5_udc_net_softintr(void *arg)
+{
+	struct apple_a5_udc_softc * const sc = arg;
+	struct ifnet * const ifp = &sc->sc_ec.ec_if;
+	struct mbuf *m;
+	size_t len;
+	u_int slot;
+	bool tx_kick, link_dirty, link_up;
+
+	for (;;) {
+		/* Allocate before locking so slot selection + pop is atomic. */
+		m = m_getcl(M_NOWAIT, MT_DATA, M_PKTHDR);
+
+		mutex_enter(&sc->sc_lock);
+		if (sc->sc_rx_ring_tail == sc->sc_rx_ring_head) {
+			mutex_exit(&sc->sc_lock);
+			if (m != NULL)
+				m_freem(m);
+			break;
+		}
+		slot = sc->sc_rx_ring_tail % A5_DWC2_RX_SLOTS;
+		len = sc->sc_rx_ring_len[slot];
+		if (m != NULL) {
+			memcpy(mtod(m, void *),
+			    sc->sc_rx_ring + slot * A5_DWC2_RX_MAX, len);
+		} else {
+			sc->sc_rx_errors++;
+		}
+		sc->sc_rx_ring_tail++;
+		mutex_exit(&sc->sc_lock);
+
+		if (m != NULL) {
+			m->m_pkthdr.len = m->m_len = (int)len;
+			m_set_rcvif(m, ifp);
+			if_percpuq_enqueue(ifp->if_percpuq, m);
+		}
+	}
+
+	mutex_enter(&sc->sc_lock);
+	tx_kick = sc->sc_tx_kick;
+	sc->sc_tx_kick = false;
+	link_dirty = sc->sc_link_dirty;
+	link_up = sc->sc_link_up;
+	sc->sc_link_dirty = false;
+	mutex_exit(&sc->sc_lock);
+
+	if (link_dirty)
+		if_link_state_change(ifp,
+		    link_up ? LINK_STATE_UP : LINK_STATE_DOWN);
+	if (tx_kick)
+		if_schedule_deferred_start(ifp);
+}
+
+static void
+apple_a5_udc_acm_softintr(void *arg)
+{
+	struct apple_a5_udc_softc * const sc = arg;
+	struct tty * const tp = sc->sc_tty;
+	uint8_t buf[256];
+	size_t n, i;
+	bool acm_reset, tx_kick, tx_busy;
+
+	if (tp == NULL)
+		return;
+
+	mutex_enter(&sc->sc_lock);
+	acm_reset = sc->sc_acm_reset;
+	sc->sc_acm_reset = false;
+	mutex_exit(&sc->sc_lock);
+
+	if (acm_reset) {
+		ttylock(tp);
+		CLR(tp->t_state, TS_BUSY);
+		ttyflush(tp, FREAD | FWRITE);
+		ttwakeup(tp);
+		ttyunlock(tp);
+	}
+
+	/* Drain received CDC-ACM bytes into the tty line discipline. */
+	for (;;) {
+		n = 0;
+		mutex_enter(&sc->sc_lock);
+		while (sc->sc_acm_tail != sc->sc_acm_head && n < sizeof(buf)) {
+			buf[n++] = sc->sc_acm_rx[sc->sc_acm_tail %
+			    A5_ACM_RX_MAX];
+			sc->sc_acm_tail++;
+		}
+		/* Resume EP6 OUT once buffer has room for a full packet. */
+		if (sc->sc_acm_rx_paused && sc->sc_configured &&
+		    (A5_ACM_RX_MAX - (sc->sc_acm_head - sc->sc_acm_tail)) >=
+		    sc->sc_bulk_mps)
+			apple_a5_udc_arm_acm_out(sc);
+		mutex_exit(&sc->sc_lock);
+		if (n == 0)
+			break;
+		if (!ISSET(tp->t_state, TS_ISOPEN))
+			continue;
+		for (i = 0; i < n; i++)
+			(*tp->t_linesw->l_rint)(buf[i], tp);
+	}
+
+	/* Resume pending TTY transmit if EP5 finished or ACM became ready. */
+	mutex_enter(&sc->sc_lock);
+	tx_kick = sc->sc_acm_tx_kick;
+	sc->sc_acm_tx_kick = false;
+	tx_busy = sc->sc_acm_tx_busy;
+	mutex_exit(&sc->sc_lock);
+
+	if (tx_kick && !tx_busy) {
+		ttylock(tp);
+		CLR(tp->t_state, TS_BUSY);
+		(*tp->t_linesw->l_start)(tp);
+		ttwakeup(tp);
+		ttyunlock(tp);
+	}
+}
+
+static void
+apple_a5_udc_handle_setup(struct apple_a5_udc_softc *sc, bool *need_net_si,
+    bool *need_acm_si)
 {
 	const uint8_t *s = sc->sc_setup;
 	uint8_t type = s[0], req = s[1];
@@ -777,7 +1164,7 @@ apple_a5_udc_handle_setup(struct apple_a5_udc_softc *sc)
 
 	if (sc->sc_ep0_state == UDC_EP0_DATA_IN ||
 	    sc->sc_ep0_state == UDC_EP0_STATUS_IN)
-		apple_a5_udc_quiesce_in_ep(sc, 0, 0);
+		(void)apple_a5_udc_quiesce_in_ep(sc, 0, 0);
 	CLR4(sc, DWC2_DIEPCTL(0), DXEPCTL_STALL);
 	CLR4(sc, DWC2_DOEPCTL(0), DXEPCTL_STALL);
 
@@ -790,7 +1177,8 @@ apple_a5_udc_handle_setup(struct apple_a5_udc_softc *sc)
 				    sizeof(apple_a5_udc_device), len);
 				return;
 			case UDESC_CONFIG:
-				apple_a5_udc_ep0_send(sc, apple_a5_udc_config,
+				apple_a5_udc_build_config(sc, sc->sc_ep0_buf);
+				apple_a5_udc_ep0_send(sc, sc->sc_ep0_buf,
 				    sizeof(apple_a5_udc_config), len);
 				return;
 			case UDESC_STRING:
@@ -824,11 +1212,20 @@ apple_a5_udc_handle_setup(struct apple_a5_udc_softc *sc)
 			if (sc->sc_config == 1) {
 				sc->sc_acm_ready = false;
 				sc->sc_configured = true;
-				apple_a5_udc_configure_endpoints(sc);
+				if (apple_a5_udc_configure_endpoints(sc,
+				    need_net_si, need_acm_si) != 0) {
+					sc->sc_config = 0;
+					apple_a5_udc_disable_endpoints(sc,
+					    need_net_si, need_acm_si);
+					apple_a5_udc_ep0_stall(sc);
+					return;
+				}
 				sc->sc_acm_ready = true;
-				apple_a5_udc_console_install(sc);
+				sc->sc_acm_tx_kick = true;
+				*need_acm_si = true;
 			} else {
-				apple_a5_udc_disable_endpoints(sc);
+				apple_a5_udc_disable_endpoints(sc,
+				    need_net_si, need_acm_si);
 			}
 			apple_a5_udc_ep0_status_in(sc);
 			return;
@@ -900,9 +1297,15 @@ apple_a5_udc_handle_setup(struct apple_a5_udc_softc *sc)
 			}
 			if (index == 1 && value <= 1) {
 				sc->sc_alt = (uint8_t)value;
-				apple_a5_udc_configure_ecm_data(sc);
-				if (sc->sc_alt == 1)
-					apple_a5_udc_start(&sc->sc_ec.ec_if);
+				if (apple_a5_udc_configure_ecm_data(sc,
+				    need_net_si, need_acm_si) != 0) {
+					apple_a5_udc_ep0_stall(sc);
+					return;
+				}
+				if (sc->sc_alt == 1) {
+					sc->sc_tx_kick = true;
+					*need_net_si = true;
+				}
 				apple_a5_udc_ep0_status_in(sc);
 			} else {
 				/* USB 2.0 9.4.10: STALL single-alt interfaces. */
@@ -945,6 +1348,10 @@ apple_a5_udc_handle_setup(struct apple_a5_udc_softc *sc)
 				apple_a5_udc_ep0_stall(sc);
 				return;
 			}
+			if (sc->sc_acm_ready) {
+				sc->sc_acm_tx_kick = true;
+				*need_acm_si = true;
+			}
 			apple_a5_udc_ep0_status_in(sc);
 			return;
 		default:
@@ -961,6 +1368,7 @@ apple_a5_udc_handle_setup(struct apple_a5_udc_softc *sc)
 				apple_a5_udc_ep0_stall(sc);
 				return;
 			}
+			apple_a5_udc_sync_link_locked(sc, need_net_si, true);
 			apple_a5_udc_ep0_status_in(sc);
 			return;
 		case CDC_GET_ETHERNET_PM_PATTERN_FILTER:
@@ -975,12 +1383,11 @@ apple_a5_udc_handle_setup(struct apple_a5_udc_softc *sc)
 		}
 	}
 
-	(void)index;
 	apple_a5_udc_ep0_stall(sc);
 }
 
 static void
-apple_a5_udc_rx_fifo(struct apple_a5_udc_softc *sc)
+apple_a5_udc_rx_fifo(struct apple_a5_udc_softc *sc, bool *need_acm_si)
 {
 	uint32_t sts;
 	u_int ep, len, pktsts, i;
@@ -997,12 +1404,6 @@ apple_a5_udc_rx_fifo(struct apple_a5_udc_softc *sc)
 				const uint32_t v = RD4(sc, DWC2_FIFO(0));
 				memcpy(sc->sc_setup + i * 4, &v, 4);
 			}
-			/*
-			 * Latch the SETUP bytes here and dispatch when
-			 * DOEPINT(0).SETUP confirms SETUP stage completion
-			 * so prior XFERCOMPL bits cannot collide with the
-			 * newly armed data stage.
-			 */
 			sc->sc_setup_pending = true;
 			break;
 		case GRXSTS_PKTSTS_OUTRX:
@@ -1019,24 +1420,28 @@ apple_a5_udc_rx_fifo(struct apple_a5_udc_softc *sc)
 				for (i = 0; i < len; i += 4) {
 					const uint32_t v = RD4(sc, DWC2_FIFO(0));
 					const size_t n = MIN(4, len - i);
-					if (sc->sc_rx_len + i + n <=
+					if (!sc->sc_rx_overflow &&
+					    sc->sc_rx_len + i + n <=
 					    A5_DWC2_RX_MAX)
 						memcpy(sc->sc_rx_buf +
 						    sc->sc_rx_len + i, &v, n);
 				}
-				if (sc->sc_rx_len + len <= A5_DWC2_RX_MAX)
+				if (!sc->sc_rx_overflow &&
+				    sc->sc_rx_len + len <= A5_DWC2_RX_MAX) {
 					sc->sc_rx_len += len;
-				else
+				} else {
+					sc->sc_rx_overflow = true;
 					sc->sc_rx_len = 0;
+				}
 			} else if (ep == 6) {
-				/* Console input: keep the bytes for cngetc(). */
 				for (i = 0; i < len; i += 4) {
 					const uint32_t v = RD4(sc, DWC2_FIFO(0));
 					const size_t n = MIN(4, len - i);
 					size_t k;
 
 					for (k = 0; k < n; k++) {
-						if (sc->sc_acm_head - sc->sc_acm_tail >=
+						if (sc->sc_acm_head -
+						    sc->sc_acm_tail >=
 						    A5_ACM_RX_MAX)
 							break;
 						sc->sc_acm_rx[sc->sc_acm_head %
@@ -1045,6 +1450,12 @@ apple_a5_udc_rx_fifo(struct apple_a5_udc_softc *sc)
 						sc->sc_acm_head++;
 					}
 				}
+				if (len > 0)
+					*need_acm_si = true;
+			} else {
+				/* Drain unexpected endpoint data to unblock FIFO. */
+				for (i = 0; i < len; i += 4)
+					(void)RD4(sc, DWC2_FIFO(0));
 			}
 			break;
 		case GRXSTS_PKTSTS_OUTDONE:
@@ -1061,13 +1472,20 @@ apple_a5_udc_intr(void *arg)
 	struct apple_a5_udc_softc * const sc = arg;
 	uint32_t st, daint, epint;
 	u_int ep;
+	bool need_net_si = false;
+	bool need_acm_si = false;
+
+	mutex_enter(&sc->sc_lock);
 
 	st = RD4(sc, DWC2_GINTSTS);
-	if (st == 0)
+	if (st == 0) {
+		mutex_exit(&sc->sc_lock);
 		return 0;
+	}
 	if (st == 0xffffffffU) {
 		WR4(sc, DWC2_GINTMSK, 0);
 		WR4(sc, DWC2_GAHBCFG, 0);
+		mutex_exit(&sc->sc_lock);
 		return 0;
 	}
 
@@ -1075,7 +1493,7 @@ apple_a5_udc_intr(void *arg)
 		sc->sc_address = 0;
 		sc->sc_config = 0;
 		sc->sc_alt = 0;
-		apple_a5_udc_disable_endpoints(sc);
+		apple_a5_udc_disable_endpoints(sc, &need_net_si, &need_acm_si);
 		WR4(sc, DWC2_DCFG,
 		    RD4(sc, DWC2_DCFG) & ~DCFG_DEVADDR_MASK);
 		apple_a5_udc_reset_ep0(sc);
@@ -1083,14 +1501,15 @@ apple_a5_udc_intr(void *arg)
 
 	if (st & GINTSTS_ENUMDONE) {
 		const uint32_t dsts = RD4(sc, DWC2_DSTS);
+		const bool hs = (dsts & DSTS_ENUMSPD_MASK) == DSTS_ENUMSPD_HS;
+		sc->sc_bulk_mps = hs ? A5_DWC2_BULK_MPS : 64;
 		WR4(sc, DWC2_DCFG,
 		    (RD4(sc, DWC2_DCFG) & ~DCFG_DEVSPD_MASK) |
-		    ((dsts & DSTS_ENUMSPD_MASK) == DSTS_ENUMSPD_FS ?
-		     DCFG_DEVSPD_FS : DCFG_DEVSPD_HS));
+		    (hs ? DCFG_DEVSPD_HS : DCFG_DEVSPD_FS));
 	}
 
 	if (st & GINTSTS_RXFLVL)
-		apple_a5_udc_rx_fifo(sc);
+		apple_a5_udc_rx_fifo(sc, &need_acm_si);
 
 	if (st & GINTSTS_IEPINT) {
 		daint = RD4(sc, DWC2_DAINT);
@@ -1119,6 +1538,12 @@ apple_a5_udc_intr(void *arg)
 					apple_a5_udc_ep0_arm_setup(sc);
 				}
 			}
+			if (ep == 1 && (epint & DXEPINT_XFERCOMPL)) {
+				sc->sc_notify_busy = false;
+				if (sc->sc_notify_dirty && sc->sc_configured)
+					apple_a5_udc_notify_link_locked(sc,
+					    sc->sc_notify_link);
+			}
 			if (ep == 3 && (epint & DXEPINT_XFERCOMPL)) {
 				if (sc->sc_tx_zlp) {
 					sc->sc_tx_zlp = false;
@@ -1128,8 +1553,14 @@ apple_a5_udc_intr(void *arg)
 					    DXEPCTL_EPENA | DXEPCTL_CNAK);
 				} else {
 					sc->sc_tx_busy = false;
-					apple_a5_udc_start(&sc->sc_ec.ec_if);
+					sc->sc_tx_kick = true;
+					need_net_si = true;
 				}
+			}
+			if (ep == 5 && (epint & DXEPINT_XFERCOMPL)) {
+				sc->sc_acm_tx_busy = false;
+				sc->sc_acm_tx_kick = true;
+				need_acm_si = true;
 			}
 		}
 	}
@@ -1144,7 +1575,8 @@ apple_a5_udc_intr(void *arg)
 			if (ep == 0 && (epint & DXEPINT_SETUP)) {
 				if (sc->sc_setup_pending) {
 					sc->sc_setup_pending = false;
-					apple_a5_udc_handle_setup(sc);
+					apple_a5_udc_handle_setup(sc,
+					    &need_net_si, &need_acm_si);
 				} else if (sc->sc_ep0_state == UDC_EP0_IDLE) {
 					apple_a5_udc_ep0_arm_setup(sc);
 				}
@@ -1158,7 +1590,6 @@ apple_a5_udc_intr(void *arg)
 						apple_a5_udc_ep0_status_in(sc);
 					} else {
 						apple_a5_udc_ep0_stall(sc);
-						apple_a5_udc_ep0_arm_setup(sc);
 					}
 				} else if (sc->sc_ep0_state ==
 				    UDC_EP0_STATUS_OUT) {
@@ -1167,20 +1598,234 @@ apple_a5_udc_intr(void *arg)
 				}
 			}
 			if (ep == 2 && (epint & DXEPINT_XFERCOMPL)) {
-				apple_a5_udc_rx_frame(sc);
-				WR4(sc, DWC2_DOEPTSIZ(2),
-				    DXEPTSIZ_PKTCNT(4) |
-				    DXEPTSIZ_XFERSIZE(A5_DWC2_RX_MAX));
-				SET4(sc, DWC2_DOEPCTL(2),
-				    DXEPCTL_EPENA | DXEPCTL_CNAK);
+				apple_a5_udc_rx_frame_locked(sc, &need_net_si);
+				if (sc->sc_configured && sc->sc_alt == 1)
+					apple_a5_udc_arm_ecm_out(sc);
 			}
-			if (ep == 6 && (epint & DXEPINT_XFERCOMPL))
-				apple_a5_udc_arm_acm_out(sc);
+			if (ep == 6 && (epint & DXEPINT_XFERCOMPL)) {
+				if (sc->sc_configured) {
+					if ((A5_ACM_RX_MAX - (sc->sc_acm_head -
+					    sc->sc_acm_tail)) >=
+					    sc->sc_bulk_mps)
+						apple_a5_udc_arm_acm_out(sc);
+					else
+						sc->sc_acm_rx_paused = true;
+				}
+			}
 		}
 	}
 
-	WR4(sc, DWC2_GINTSTS, st);
+	WR4(sc, DWC2_GINTSTS, st & GINTSTS_W1C_MASK);
+	mutex_exit(&sc->sc_lock);
+
+	if (need_net_si && sc->sc_net_si != NULL)
+		softint_schedule(sc->sc_net_si);
+	if (need_acm_si && sc->sc_acm_si != NULL)
+		softint_schedule(sc->sc_acm_si);
 	return 1;
+}
+
+/*
+ * CDC-ACM TTY character device interface (/dev/ttyU0, char major 113).
+ */
+static int
+apple_a5_udc_tty_open(dev_t dev, int flag, int mode, lwp_t *l)
+{
+	struct apple_a5_udc_softc *sc;
+	struct tty *tp;
+
+	sc = device_lookup_private(&applea5udc_cd, minor(dev));
+	if (sc == NULL || sc->sc_tty == NULL)
+		return ENXIO;
+	tp = sc->sc_tty;
+
+	if (kauth_authorize_device_tty(l->l_cred,
+	    KAUTH_DEVICE_TTY_OPEN, tp) != 0)
+		return EBUSY;
+
+	ttylock(tp);
+	if (!ISSET(tp->t_state, TS_ISOPEN) && tp->t_wopen == 0) {
+		tp->t_dev = dev;
+		ttychars(tp);
+		tp->t_iflag = TTYDEF_IFLAG;
+		tp->t_oflag = TTYDEF_OFLAG;
+		tp->t_lflag = TTYDEF_LFLAG;
+		tp->t_cflag = TTYDEF_CFLAG | CLOCAL;
+		tp->t_ispeed = tp->t_ospeed = 115200;
+		ttsetwater(tp);
+	}
+	SET(tp->t_state, TS_CARR_ON);
+	ttyunlock(tp);
+
+	return (*tp->t_linesw->l_open)(dev, tp);
+}
+
+static int
+apple_a5_udc_tty_close(dev_t dev, int flag, int mode, lwp_t *l)
+{
+	struct apple_a5_udc_softc *sc;
+	struct tty *tp;
+
+	sc = device_lookup_private(&applea5udc_cd, minor(dev));
+	if (sc == NULL || sc->sc_tty == NULL)
+		return ENXIO;
+	tp = sc->sc_tty;
+
+	ttylock(tp);
+	mutex_enter(&sc->sc_lock);
+	if (!sc->sc_acm_ready) {
+		CLR(tp->t_state, TS_BUSY);
+		mutex_exit(&sc->sc_lock);
+		ttyflush(tp, FWRITE);
+	} else {
+		mutex_exit(&sc->sc_lock);
+	}
+	ttyunlock(tp);
+
+	(*tp->t_linesw->l_close)(tp, flag);
+	ttyclose(tp);
+	return 0;
+}
+
+static int
+apple_a5_udc_tty_read(dev_t dev, struct uio *uio, int flag)
+{
+	struct apple_a5_udc_softc *sc;
+	struct tty *tp;
+
+	sc = device_lookup_private(&applea5udc_cd, minor(dev));
+	if (sc == NULL || sc->sc_tty == NULL)
+		return ENXIO;
+	tp = sc->sc_tty;
+	return (*tp->t_linesw->l_read)(tp, uio, flag);
+}
+
+static int
+apple_a5_udc_tty_write(dev_t dev, struct uio *uio, int flag)
+{
+	struct apple_a5_udc_softc *sc;
+	struct tty *tp;
+
+	sc = device_lookup_private(&applea5udc_cd, minor(dev));
+	if (sc == NULL || sc->sc_tty == NULL)
+		return ENXIO;
+	tp = sc->sc_tty;
+	return (*tp->t_linesw->l_write)(tp, uio, flag);
+}
+
+static int
+apple_a5_udc_tty_poll(dev_t dev, int events, lwp_t *l)
+{
+	struct apple_a5_udc_softc *sc;
+	struct tty *tp;
+
+	sc = device_lookup_private(&applea5udc_cd, minor(dev));
+	if (sc == NULL || sc->sc_tty == NULL)
+		return POLLNVAL;
+	tp = sc->sc_tty;
+	return (*tp->t_linesw->l_poll)(tp, events, l);
+}
+
+static int
+apple_a5_udc_tty_ioctl(dev_t dev, u_long cmd, void *data, int flag, lwp_t *l)
+{
+	struct apple_a5_udc_softc *sc;
+	struct tty *tp;
+	int error;
+
+	sc = device_lookup_private(&applea5udc_cd, minor(dev));
+	if (sc == NULL || sc->sc_tty == NULL)
+		return ENXIO;
+	tp = sc->sc_tty;
+
+	error = (*tp->t_linesw->l_ioctl)(tp, cmd, data, flag, l);
+	if (error != EPASSTHROUGH)
+		return error;
+
+	return ttioctl(tp, cmd, data, flag, l);
+}
+
+static struct tty *
+apple_a5_udc_tty_tty(dev_t dev)
+{
+	struct apple_a5_udc_softc *sc;
+
+	sc = device_lookup_private(&applea5udc_cd, minor(dev));
+	return sc != NULL ? sc->sc_tty : NULL;
+}
+
+static void
+apple_a5_udc_tty_stop(struct tty *tp, int flag)
+{
+
+	(void)tp;
+	(void)flag;
+}
+
+static int
+apple_a5_udc_tty_param(struct tty *tp, struct termios *t)
+{
+
+	tp->t_ispeed = t->c_ispeed;
+	tp->t_ospeed = t->c_ospeed;
+	tp->t_cflag = t->c_cflag;
+	return 0;
+}
+
+/*
+ * Transmit one short packet (< MPS) from tp->t_outq over EP5 (bulk IN).
+ * Called with tty_lock held.  Lock ordering is strictly tty_lock -> sc_lock.
+ */
+static void
+apple_a5_udc_tty_start(struct tty *tp)
+{
+	struct apple_a5_udc_softc * const sc = tp->t_sc;
+	size_t maxchunk, avail, words, i;
+	int cnt;
+
+	if (ISSET(tp->t_state, TS_TTSTOP | TS_BUSY | TS_TIMEOUT))
+		return;
+	if (!ttypull(tp))
+		return;
+
+	mutex_enter(&sc->sc_lock);
+	if (!sc->sc_acm_ready || sc->sc_acm_tx_busy) {
+		SET(tp->t_state, TS_BUSY);
+		mutex_exit(&sc->sc_lock);
+		return;
+	}
+
+	/* Keep every transfer strictly below MPS so no ZLP is ever needed. */
+	maxchunk = (sc->sc_bulk_mps > 64) ? 256 : 63;
+	avail = (RD4(sc, DWC2_DTXFSTS(5)) & 0xffffU) * 4U;
+	if (avail < 4) {
+		mutex_exit(&sc->sc_lock);
+		SET(tp->t_state, TS_TIMEOUT);
+		callout_schedule(&tp->t_rstrt_ch, 1);
+		return;
+	}
+	if (maxchunk > avail)
+		maxchunk = avail & ~3U;
+
+	cnt = q_to_b(&tp->t_outq, sc->sc_acm_tx_buf, (int)maxchunk);
+	if (cnt <= 0) {
+		mutex_exit(&sc->sc_lock);
+		return;
+	}
+
+	words = howmany((size_t)cnt, 4);
+	WR4(sc, DWC2_DIEPTSIZ(5),
+	    DXEPTSIZ_PKTCNT(1) | DXEPTSIZ_XFERSIZE((u_int)cnt));
+	SET4(sc, DWC2_DIEPCTL(5), DXEPCTL_EPENA | DXEPCTL_CNAK);
+	for (i = 0; i < words; i++) {
+		uint32_t v = 0;
+		const size_t n = MIN(4, (size_t)cnt - i * 4);
+		memcpy(&v, sc->sc_acm_tx_buf + i * 4, n);
+		WR4(sc, DWC2_FIFO(5), v);
+	}
+	sc->sc_acm_tx_busy = true;
+	SET(tp->t_state, TS_BUSY);
+	mutex_exit(&sc->sc_lock);
 }
 
 static int
@@ -1355,7 +2000,7 @@ apple_a5_udc_hw_init(struct apple_a5_udc_softc *sc)
 	 *   EP2   32 words @ 672  (unused IN slot)
 	 *   EP3  512 words @ 704  (2048 B: full Ethernet frame)
 	 *   EP4   32 words @ 1216 (16 B interrupt notify)
-	 *   EP5  128 words @ 1248 (ACM console TX)
+	 *   EP5  128 words @ 1248 (ACM TTY TX)
 	 */
 	WR4(sc, DWC2_GRXFSIZ, 512);
 	WR4(sc, DWC2_GNPTXFSIZ, (128 << 16) | 512);
@@ -1404,119 +2049,6 @@ apple_a5_udc_connect(struct apple_a5_udc_softc *sc)
 	apple_a5_udc_delay(10000);
 }
 
-/*
- * Console: a tee over whatever console is current.  Kernel output goes to
- * both the old console and the ACM bulk-IN endpoint, and cngetc() prefers
- * bytes the host typed into the ACM endpoint but falls back to the old
- * console.  cn_dev is inherited so /dev/console keeps opening the same
- * device -- the ACM interface is not a cdevsw of its own.
- */
-static struct apple_a5_udc_softc *apple_a5_udc_console_sc;
-static struct consdev *apple_a5_udc_prevcons;
-static struct consdev apple_a5_udc_cons;
-
-static void
-apple_a5_udc_acm_putc(int c)
-{
-	struct apple_a5_udc_softc * const sc = apple_a5_udc_console_sc;
-	u_int i;
-
-	if (sc == NULL || !sc->sc_acm_ready)
-		return;
-
-	/* Wait (bounded) for the previous byte to leave EP5. */
-	if ((RD4(sc, DWC2_DIEPCTL(5)) & DXEPCTL_EPENA) != 0) {
-		for (i = 0; i < 20000; i++) {
-			if ((RD4(sc, DWC2_DIEPINT(5)) & DXEPINT_XFERCOMPL) != 0)
-				break;
-			delay(1);
-		}
-		if ((RD4(sc, DWC2_DIEPCTL(5)) & DXEPCTL_EPENA) != 0)
-			return;		/* still busy: drop */
-	}
-	WR4(sc, DWC2_DIEPINT(5), DXEPINT_XFERCOMPL);
-
-	for (i = 0; i < 1000; i++) {
-		if ((RD4(sc, DWC2_DTXFSTS(5)) & 0xffff) != 0)
-			break;
-		delay(1);
-	}
-	WR4(sc, DWC2_DIEPTSIZ(5), DXEPTSIZ_PKTCNT(1) | DXEPTSIZ_XFERSIZE(1));
-	SET4(sc, DWC2_DIEPCTL(5), DXEPCTL_EPENA | DXEPCTL_CNAK);
-	WR4(sc, DWC2_FIFO(5), (uint32_t)c);
-}
-
-static void
-apple_a5_udc_cnputc(dev_t dev, int c)
-{
-
-	(void)dev;
-	apple_a5_udc_acm_putc(c);
-	if (apple_a5_udc_prevcons != NULL &&
-	    apple_a5_udc_prevcons->cn_putc != NULL)
-		apple_a5_udc_prevcons->cn_putc(apple_a5_udc_prevcons->cn_dev, c);
-}
-
-static int
-apple_a5_udc_cngetc(dev_t dev)
-{
-	struct apple_a5_udc_softc * const sc = apple_a5_udc_console_sc;
-
-	(void)dev;
-	if (sc != NULL && sc->sc_acm_tail != sc->sc_acm_head) {
-		const int c = sc->sc_acm_rx[sc->sc_acm_tail % A5_ACM_RX_MAX];
-		sc->sc_acm_tail++;
-		return c;
-	}
-	if (apple_a5_udc_prevcons != NULL &&
-	    apple_a5_udc_prevcons->cn_getc != NULL)
-		return apple_a5_udc_prevcons->cn_getc(apple_a5_udc_prevcons->cn_dev);
-	return -1;
-}
-
-static void
-apple_a5_udc_cnpollc(dev_t dev, int on)
-{
-
-	(void)dev;
-	if (apple_a5_udc_prevcons != NULL &&
-	    apple_a5_udc_prevcons->cn_pollc != NULL)
-		apple_a5_udc_prevcons->cn_pollc(apple_a5_udc_prevcons->cn_dev, on);
-}
-
-static void
-apple_a5_udc_cnflush(dev_t dev)
-{
-
-	(void)dev;
-	if (apple_a5_udc_prevcons != NULL &&
-	    apple_a5_udc_prevcons->cn_flush != NULL)
-		apple_a5_udc_prevcons->cn_flush(apple_a5_udc_prevcons->cn_dev);
-}
-
-static void
-apple_a5_udc_console_install(struct apple_a5_udc_softc *sc)
-{
-	struct consdev *prev;
-
-	if (apple_a5_udc_cons.cn_putc != NULL)
-		return;
-	prev = cn_tab;
-	apple_a5_udc_prevcons = prev;
-	apple_a5_udc_console_sc = sc;
-
-	memset(&apple_a5_udc_cons, 0, sizeof(apple_a5_udc_cons));
-	apple_a5_udc_cons.cn_getc = apple_a5_udc_cngetc;
-	apple_a5_udc_cons.cn_putc = apple_a5_udc_cnputc;
-	apple_a5_udc_cons.cn_pollc = apple_a5_udc_cnpollc;
-	apple_a5_udc_cons.cn_flush = apple_a5_udc_cnflush;
-	apple_a5_udc_cons.cn_dev = prev != NULL ? prev->cn_dev : NODEV;
-	apple_a5_udc_cons.cn_pri = prev != NULL ? prev->cn_pri : CN_NORMAL;
-	apple_a5_udc_cons.cn_halt = prev != NULL ? prev->cn_halt : NULL;
-	apple_a5_udc_cons.cn_bell = prev != NULL ? prev->cn_bell : NULL;
-	cn_set_tab(&apple_a5_udc_cons);
-}
-
 static int
 apple_a5_udc_match(device_t parent, cfdata_t cf, void *aux)
 {
@@ -1533,6 +2065,7 @@ apple_a5_udc_attach(device_t parent, device_t self, void *aux)
 	const int phandle = faa->faa_phandle;
 	char intrstr[128];
 	struct ifnet *ifp;
+	struct tty *tp;
 	bus_addr_t addr;
 	bus_size_t size;
 	uint32_t snpsid;
@@ -1548,6 +2081,7 @@ apple_a5_udc_attach(device_t parent, device_t self, void *aux)
 	sc->sc_dev = self;
 	sc->sc_phandle = phandle;
 	sc->sc_bst = faa->faa_bst;
+	sc->sc_bulk_mps = A5_DWC2_BULK_MPS;
 	if (bus_space_map(sc->sc_bst, addr, size, 0, &sc->sc_bsh) != 0) {
 		aprint_error(": couldn't map registers\n");
 		return;
@@ -1555,7 +2089,7 @@ apple_a5_udc_attach(device_t parent, device_t self, void *aux)
 	sc->sc_bsz = size;
 
 	aprint_naive("\n");
-	aprint_normal(": Apple A5 DWC2 (CDC-ECM + CDC-ACM console)\n");
+	aprint_normal(": Apple A5 DWC2 (CDC-ECM + CDC-ACM tty)\n");
 
 	error = apple_a5_udc_phy_init(sc);
 	if (error != 0) {
@@ -1579,8 +2113,19 @@ apple_a5_udc_attach(device_t parent, device_t self, void *aux)
 		return;
 	}
 
+	mutex_init(&sc->sc_lock, MUTEX_DEFAULT, IPL_USB);
 	sc->sc_tx_buf = kmem_alloc(2048, KM_SLEEP);
 	sc->sc_rx_buf = kmem_alloc(A5_DWC2_RX_MAX, KM_SLEEP);
+	sc->sc_rx_ring = kmem_alloc(A5_DWC2_RX_SLOTS * A5_DWC2_RX_MAX,
+	    KM_SLEEP);
+	sc->sc_net_si = softint_establish(SOFTINT_NET | SOFTINT_MPSAFE,
+	    apple_a5_udc_net_softintr, sc);
+	sc->sc_acm_si = softint_establish(SOFTINT_SERIAL,
+	    apple_a5_udc_acm_softintr, sc);
+	if (sc->sc_net_si == NULL || sc->sc_acm_si == NULL) {
+		aprint_error_dev(self, "couldn't establish softints\n");
+		goto err_cleanup;
+	}
 
 	sc->sc_mac[0] = 0x02; /* locally administered */
 	sc->sc_mac[1] = 0x00;
@@ -1601,11 +2146,29 @@ apple_a5_udc_attach(device_t parent, device_t self, void *aux)
 	error = apple_a5_udc_hw_init(sc);
 	if (error != 0) {
 		aprint_error_dev(self, "DWC2 core reset failed (%d)\n", error);
-		kmem_free(sc->sc_tx_buf, 2048);
-		kmem_free(sc->sc_rx_buf, A5_DWC2_RX_MAX);
-		bus_space_unmap(sc->sc_bst, sc->sc_bsh, sc->sc_bsz);
-		return;
+		goto err_cleanup;
 	}
+
+	/* Register CDC-ACM TTY character device at fixed char major 113. */
+	if (apple_a5_udc_cmajor == -1) {
+		devmajor_t bmajor = NODEVMAJOR;
+		devmajor_t cmajor = A5_ACM_CMAJOR;
+		error = devsw_attach("a5acm", NULL, &bmajor,
+		    &apple_a5_udc_cdevsw, &cmajor);
+		if (error != 0) {
+			aprint_error_dev(self,
+			    "couldn't attach ACM cdevsw major %d (%d)\n",
+			    A5_ACM_CMAJOR, error);
+			goto err_cleanup;
+		}
+		apple_a5_udc_cmajor = cmajor;
+	}
+	tp = sc->sc_tty = tty_alloc();
+	tp->t_oproc = apple_a5_udc_tty_start;
+	tp->t_param = apple_a5_udc_tty_param;
+	tp->t_dev = makedev(apple_a5_udc_cmajor, device_unit(self));
+	tp->t_sc = sc;
+	tty_attach(tp);
 
 	ifp = &sc->sc_ec.ec_if;
 	ifp->if_softc = sc;
@@ -1620,6 +2183,7 @@ apple_a5_udc_attach(device_t parent, device_t self, void *aux)
 	IFQ_SET_READY(&ifp->if_snd);
 
 	if_attach(ifp);
+	if_deferred_start_init(ifp, NULL);
 	ether_ifattach(ifp, sc->sc_mac);
 
 	if (!fdtbus_intr_str(phandle, 0, intrstr, sizeof(intrstr))) {
@@ -1636,9 +2200,22 @@ apple_a5_udc_attach(device_t parent, device_t self, void *aux)
 
 	apple_a5_udc_connect(sc);
 
-	aprint_normal_dev(self, "DWC2 core %#x, Ethernet address %s\n",
-	    snpsid, ether_sprintf(sc->sc_mac));
+	aprint_normal_dev(self,
+	    "DWC2 core %#x, Ethernet address %s, ACM tty major %d\n",
+	    snpsid, ether_sprintf(sc->sc_mac), apple_a5_udc_cmajor);
 	aprint_normal_dev(self, "interrupting on %s\n", intrstr);
+	return;
+
+err_cleanup:
+	if (sc->sc_acm_si != NULL)
+		softint_disestablish(sc->sc_acm_si);
+	if (sc->sc_net_si != NULL)
+		softint_disestablish(sc->sc_net_si);
+	kmem_free(sc->sc_rx_ring, A5_DWC2_RX_SLOTS * A5_DWC2_RX_MAX);
+	kmem_free(sc->sc_rx_buf, A5_DWC2_RX_MAX);
+	kmem_free(sc->sc_tx_buf, 2048);
+	mutex_destroy(&sc->sc_lock);
+	bus_space_unmap(sc->sc_bst, sc->sc_bsh, sc->sc_bsz);
 }
 
 CFATTACH_DECL_NEW(apple_a5_udc, sizeof(struct apple_a5_udc_softc),

@@ -36,6 +36,7 @@
 			height = <768>;
 			stride = <4096>;
 			format = "x8r8g8b8";
+			rotate-cw;
 		};
 	};
 

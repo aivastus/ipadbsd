@@ -1,0 +1,56 @@
+# $NetBSD$
+#
+# Minimal arm32 boot/FDT support for the Apple A5 kernel.  This is
+# files.generic without the board drivers that assume a particular SoC
+# (Broadcom's code, for instance, refuses to compile without SOC_BCM283*),
+# plus the A5 platform glue and the s5l UART, which NetBSD already has.
+
+defflag	opt_soc.h			SOC_APPLE_A5
+file	arch/arm/apple/apple_a5_platform.c	soc_apple_a5
+file	arch/arm/apple/apple_a5_intr.c		soc_apple_a5
+
+device	exuart: tty
+attach	exuart at fdt with exynos_uart
+file	arch/arm/samsung/exynos_uart.c	exuart
+
+# Interrupt controller: NetBSD's existing Apple AIC driver, which drives
+# the AIC1 register set; it registers as a PIC and provides pic_splfuncs.
+device	appleintc: pic, pic_splfuncs
+attach	appleintc at fdt with apple_intc
+file	arch/arm/apple/apple_intc.c	appleintc
+
+include "arch/arm/pic/files.pic"
+include "arch/arm/cortex/files.cortex"
+include "arch/evbarm/conf/files.fdt"
+
+file	arch/arm/arm32/arm32_boot.c
+file	arch/arm/arm32/arm32_kvminit.c
+file	arch/arm/arm32/arm32_reboot.c
+file	arch/arm/arm32/irq_dispatch.S
+file	arch/arm/arm32/armv7_generic_space.c
+file	arch/arm/arm/arm_generic_dma.c
+file	arch/arm/arm/bus_space_a4x.S
+
+# Apple A5 watchdog
+device applea5wdog: sysmon_wdog
+attach applea5wdog at fdt with apple_a5_wdog
+file arch/arm/apple/apple_a5_wdog.c apple_a5_wdog
+
+# Apple A5 SDIO
+attach sdhc at fdt with apple_a5_sdhc
+file arch/arm/apple/apple_a5_sdhc.c apple_a5_sdhc
+
+# Apple A5 DWC2 device-mode CDC-ECM
+device applea5udc: ether, ifnet, tty
+attach applea5udc at fdt with apple_a5_udc
+file arch/arm/apple/apple_a5_udc.c applea5udc
+
+# Apple A5 PMGR clock gate
+device applea5clk: clk
+attach applea5clk at fdt with apple_a5_clk
+file arch/arm/apple/apple_a5_clk.c applea5clk
+
+# Apple A5 CLCD: scan out the boot framebuffer
+device appleclcd: rasops_rotation
+attach appleclcd at fdt with apple_clcd
+file arch/arm/apple/apple_clcd.c apple_clcd

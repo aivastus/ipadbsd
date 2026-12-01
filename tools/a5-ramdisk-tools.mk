@@ -13,4 +13,4 @@ LISTS=		${.CURDIR}/list
 .include "${DISTRIBDIR}/common/Makefile.crunch"
 .include <bsd.prog.mk>
 
-LIBS+=		-lkvm -lm -lutil -lprop
+LIBS+=		-lkvm -lm -lutil -lprop -lipsec -ledit -lterminfo
