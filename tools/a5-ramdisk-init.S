@@ -14,15 +14,18 @@
 	.type _start, %function
 _start:
 	adr	r0, console_path
-	mov	r1, #2			@ O_RDWR
+	mov	r1, #2			@ O_RDWR | O_NOCTTY (0x8002)
+	orr	r1, r1, #0x8000
 	mov	r2, #0
 	svc	#0xa00005		@ SYS_open -> fd 0
 	adr	r0, console_path
 	mov	r1, #2
+	orr	r1, r1, #0x8000
 	mov	r2, #0
 	svc	#0xa00005		@ SYS_open -> fd 1
 	adr	r0, console_path
 	mov	r1, #2
+	orr	r1, r1, #0x8000
 	mov	r2, #0
 	svc	#0xa00005		@ SYS_open -> fd 2
 

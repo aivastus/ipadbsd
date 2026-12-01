@@ -214,11 +214,13 @@ apple_a5_wdog_attach(device_t parent, device_t self, void *aux)
 	}
 
 	/*
-	 * A bring-up deadline, not a heartbeat: user-tickle mode makes sysmon
-	 * record the watchdog as armed without petting it, so a hang before a
-	 * shell exists resets back to iOS and wdogctl(8) can still disarm it.
+	 * A bring-up deadline, not a heartbeat: external-tickle mode makes
+	 * sysmon record the watchdog as armed without petting it, so a hang
+	 * before a shell exists resets back to iOS and `wdogctl -d` disarms it
+	 * directly via WDOGIOC_SMODE (unlike WDOG_MODE_UTICKLE, where
+	 * wdogctl -d calls kill(tickler, SIGTERM) with tickler == -1).
 	 */
-	if (sysmon_wdog_setmode(&sc->sc_smw, WDOG_MODE_UTICKLE,
+	if (sysmon_wdog_setmode(&sc->sc_smw, WDOG_MODE_ETICKLE,
 	    A5_WDOG_BOOT) != 0)
 		aprint_error(": unable to arm the boot deadline\n");
 

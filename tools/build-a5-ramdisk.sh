@@ -399,18 +399,29 @@ if ifconfig ue0 >/dev/null 2>&1; then
 	ifconfig ue0 10.55.0.2/24 up
 fi
 if [ -x /usr/sbin/sshd ] && [ -f /etc/ssh/ssh_host_ed25519_key ]; then
-	/usr/sbin/sshd -e 2>/var/log/sshd.log || true
+	/usr/sbin/sshd -e </dev/null 2>/var/log/sshd.log || true
 fi
 if [ -x /usr/sbin/mdnsd ]; then
-	/usr/sbin/mdnsd || true
+	/usr/sbin/mdnsd </dev/null || true
 fi
-if ifconfig bwfm0 >/dev/null 2>&1 && [ -f /etc/wpa_supplicant.conf ]; then
+if [ -f /etc/wpa_supplicant.conf ]; then
 	(
-		ifconfig bwfm0 up
-		ifconfig bwfm0 list scan >/dev/null 2>&1 || true
-		/usr/sbin/wpa_supplicant -B -i bwfm0 -c /etc/wpa_supplicant.conf
-		/sbin/dhcpcd -4 -b -c /bin/true bwfm0
-	) >/var/log/wifi.log 2>&1 &
+		i=0
+		while [ "$i" -lt 10 ]; do
+			if ifconfig bwfm0 >/dev/null 2>&1; then
+				break
+			fi
+			sleep 1
+			i=$((i + 1))
+		done
+		if ifconfig bwfm0 >/dev/null 2>&1; then
+			ifconfig bwfm0 up
+			sleep 1
+			ifconfig bwfm0 list scan >/dev/null 2>&1 || true
+			/usr/sbin/wpa_supplicant -B -i bwfm0 -c /etc/wpa_supplicant.conf
+			/sbin/dhcpcd -4 -b -c /bin/true bwfm0
+		fi
+	) </dev/null >/var/log/wifi.log 2>&1 &
 fi
 EOS
 chmod 755 "$R/etc/rc"
@@ -455,7 +466,7 @@ EOS
 fi
 mknod "$R/dev/console" c 2 0
 mknod "$R/dev/null" c 0 2
-mknod "$R/dev/zero" c 0 3
+mknod "$R/dev/zero" c 0 12
 # ctty is char major 3 on evbarm (major 2 is cons); /dev/tty must point to
 # ctty_cdevsw so shells on both /dev/console and /dev/ttyU0 can open /dev/tty.
 mknod "$R/dev/tty" c 3 0

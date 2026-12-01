@@ -51,6 +51,23 @@ run_rc_once(void)
 
 	pid = fork();
 	if (pid == 0) {
+		int fd;
+
+		(void)setsid();
+		fd = open("/dev/null", O_RDONLY);
+		if (fd >= 0) {
+			(void)dup2(fd, 0);
+			if (fd > 2)
+				(void)close(fd);
+		}
+		fd = open("/var/log/rc.log", O_WRONLY | O_CREAT | O_APPEND,
+		    0644);
+		if (fd >= 0) {
+			(void)dup2(fd, 1);
+			(void)dup2(fd, 2);
+			if (fd > 2)
+				(void)close(fd);
+		}
 		(void)execl("/bin/sh", "sh", "/etc/rc", NULL);
 		_exit(1);
 	}
