@@ -1,10 +1,15 @@
 # First NetBSD boot on a real iPad
 
-Nothing in this repository has run on an iPad yet.  This is the order that
-keeps a failure recoverable, given two constraints: NetBSD only gets a console
-when the 30-pin UART is attached, or when a USB host enumerates the CDC-ACM
-interface `apple_a5_udc` now exposes and the kernel tees its console there;
-and a hung kernel cannot be typed at.
+Verified on real Apple A5 hardware (`iPad2,2` / `K94AP`, iOS `9.3.5` `13G36`)
+on 2026-12-01 via the PC-less `kloader -> iBEC.upgrade -> System:/kernelcache`
+route: NetBSD 10.2_STABLE (`APPLE_A5`) booted cleanly to `# ` with live
+1024x768 `genfb0`/`wsdisplay0` console output on the panel, `appleintc0`
+100 Hz AIC timer, High-Speed 480 Mbps USB CDC-ECM + CDC-ACM enumeration
+(`<NetBSD A5 CDC ECM+ACM>`), and automatic 120-second hardware watchdog
+return to iOS.
+
+This document records the recovery-safe workflow and hardware quirks discovered
+during bring-up.
 
 ## Before anything
 
@@ -175,12 +180,30 @@ at `build/cascadia` (gitignored) is enough to run the script.
 
 It writes `kernelcache`, `ramdisk` (4 KiB of zeroes; iBEC refuses to go on
 without one) and `devicetree` (iBEC fills it in; neither kernel reads it).
-The current bundle is 16,779,789 bytes, so the segment ends at `0x81001000`,
-well below iBEC's `0x84000000` load buffer, and the all-literal LZSS makes a
-kernelcache of about 18.9 MB — inside the 63 MB load limit and the 40 MB heap
-allowance.  `--board k93` only selects which IPSW images supply the
-containers' tags; the K94 device runs the same iBoot build and the K93 device
-tree is not consumed.
+`tools/build-a5-bundle.py` pads the bundle to a 4096-byte boundary
+(16,781,312 bytes, `vmsize == filesize`), so the Mach-O segment ends at
+`0x81001000`, well below iBEC's `0x84000000` load buffer, and the all-literal
+LZSS makes a kernelcache of about 18.9 MB — inside the 63 MB load limit and
+the 40 MB heap allowance.  `--board k93` only selects which IPSW images supply
+the containers' tags; the K94 device runs the same iBoot build and the K93
+device tree is not consumed.
+
+**Critical iBEC quirk (`0x80000090..0x8000009f`).**  `iBEC.upgrade`
+(`iBoot-2261.30.37`, `0x9ff1bade -> 0x9ff204b4`) writes 16 bytes of an
+AES-derived random seed to `0x80000090..0x8000009f` after loading the Mach-O
+segment and immediately before jumping to `0x80000000`.  `tools/a5-boot-loader.S`
+keeps the vector table, secondary-core park loop, and reset/MPIDR entry below
+`0x40`, branches at `0x40` to `0x100`, and reserves `0x44..0xff` as zero
+padding so `iBEC`'s overwrite never touches loader code or literals.
+
+**System partition staging rule.**  `/kernelcache`, `/ramdisk`, and
+`/devicetree` must be real regular files directly on `/` (`System`,
+`/dev/disk0s1s1`), never symlinks pointing into `/var/...` (the encrypted Data
+partition `/dev/disk0s1s2`, which `iBEC.upgrade` does not mount).  After
+renaming `*.new` into place, run `sync; sleep 40; sync` so iOS checkpoints
+its HFS+ journal before `kloader` runs, and keep the SSH session running
+`/usr/bin/netbsd` (or `/usr/bin/linux`) alive until sleep/wake completes so
+`kloader`'s in-memory `iBEC.upgrade` image is not freed.
 
 On the iPad's iOS, over the same USB SSH the Cascadia install used:
 
@@ -205,35 +228,53 @@ Boot from a terminal on the iPad, or over SSH with hangups ignored:
 `kloader` puts iOS to sleep and iBEC runs on the next wake; the screen may
 stay dark for minutes until Home is pressed.  Then:
 
-- The loader's `A5BOOT netbsd` banner, and everything before the UDC attaches,
-  goes to the UART only.  Without the 30-pin breakout the first visible output
-  is the ACM port, which appears when `apple_a5_udc` is configured.
-- On the Mac: `ls /dev/cu.usbmodem*`, then `screen /dev/cu.usbmodemXXXX
-  115200`.  The port exists only from enumeration onward, so the earliest
-  lines on it are the ones after `applea5udc0`; `dmesg` replays the rest once
-  a shell exists.
-- The 120-second watchdog returns the iPad to iOS if the boot stops after the
-  kernel attaches.  Before that the loader's deadline, and Home+Power if
-  kloader never handed over, are the ways back.
+- The loader paints a teal bar on the bottom half of the panel and draws
+  `B=/P=/S=/M=` at the top left, then hands off to the kernel.  On `iPad2,2`
+  (`K94AP`) the panel stays actively scanned across the hand-off, so `genfb0`
+  and `wsdisplay0` draw the full kernel boot log and `# ` prompt directly on
+  the glass.
+- From `applea5udc0` onward the USB gadget (`0525:a4aa`, `<NetBSD A5 CDC
+  ECM+ACM>`) enumerates at 480 Mbps High-Speed with a CDC-ECM interface (`ue0`
+  / `cdce0`) and a CDC-ACM serial port (`/dev/cuaU0` on FreeBSD,
+  `/dev/cu.usbmodem*` on macOS).
+- The 120-second watchdog returns the iPad to iOS if the boot stops or is left
+  unattended after the kernel attaches.  Before that the loader's 30-second
+  deadline, and Home+Power if `kloader` never handed over, are the ways back.
+- Keep the SSH session that runs `/usr/bin/netbsd` (or `kloader`) open while
+  iOS sleeps and wakes: `kloader` holds `iBEC.upgrade` in its user address
+  space until wake, so terminating SSH early tears down `kloader` and hangs on
+  a dark screen.
 
 Put the Linux kernelcache back before booting Linux again:
 
 ```sh
-cp -p /private/var/root/netbsd-backup/kernelcache /kernelcache
-cp -p /private/var/root/netbsd-backup/ramdisk /ramdisk
-cp -p /private/var/root/netbsd-backup/devicetree /devicetree
-sync; sleep 40; sync
+cp -p /var/cascadia/kernelcache.linux /kernelcache
+sync && sleep 45 && sync
 ```
 
-Unverified: no real `make-pcless.py` output was available here, so the
-container has not been built by Cascadia's script or booted; the verifier was
-exercised against a container built from the same layout, and rejects a
-corrupted one.  The two assumptions are that iBEC's upgrade entry needs the
-same MMU and cache teardown as Cascadia's bundle entry (the loader now
-performs it itself) and that the three files fit the free space on the System
-partition.  The
-USB/`kDFU` route, with the Mac pushing the bundle, stays the fallback and
-needs no System-partition staging.
+## Verified first boot on `iPad2,2` (`K94AP`)
+
+Observed on real hardware (2026-12-01) via `/usr/bin/netbsd` (`kloader` ->
+`iBEC.upgrade` -> `System:/kernelcache`):
+
+- **CPU & memory**: `cpu0: Cortex-A9 r2p5`, L1 32 KB I/D caches, NEON (`vfp0`),
+  `total memory = 502 MB`, `avail memory = 471 MB`.
+- **Interrupts & timer**: `appleintc0: Apple AIC (192 IRQs, 1 FIQ)`,
+  `apple_a5: 24 MHz AIC timer, 100 Hz tick`.
+- **Display & console**: `appleclcd0: layer 0 base 0x9f6fc000 (ctrl 0x1)`,
+  `scanning line 670`; `genfb0` (1024x768 32-bpp at `0x9f6fc000`, stride 4096)
+  and `wsdisplay0` rendered the full NetBSD boot log, `ramdisk: root mounted,
+  init running`, and the `# ` prompt live on the iPad screen.
+- **USB gadget**: `applea5udc0: DWC2 core 0x4f54272a, Ethernet address
+  02:00:00:00:00:01, interrupting on irq 11` enumerated on the FreeBSD tether
+  host at 480 Mbps High-Speed as `<NetBSD A5 CDC ECM+ACM>` (`cdce0`/`ue0` and
+  `umodem0`/`/dev/cuaU0`).
+- **Watchdog**: `applea5wdog0: Apple A5 watchdog (120 s boot deadline)` reset
+  the iPad cleanly back to iOS after 120 s with no manual intervention.
+- **SDIO / Wi-Fi (next bring-up target)**: `sdhc0: Apple A5 SDHCI (SDIO)`
+  reported `PMU 0x64 REG_ON already set (0x0b)` followed by `no card answered
+  CMD5; leaving the bus idle` (needs K93 SDHCI v2.00 host-control/clock
+  quirks).
 
 ## Without the 30-pin UART
 
@@ -242,37 +283,18 @@ nothing to say.  Start with the NetBSD bundle instead and use observations
 that need no cable:
 
 - **The panel.**  The loader fills the bottom 384 rows of the display with
-dark teal (`0x00008080`, `x8r8g8b8`) before it jumps.  A changed screen means
-the bundle ran; an unchanged one means it was not loaded, or the loader died
-first, or its writes went to the wrong framebuffer.
-- **Text on the glass.**  At the top left it prints two lines in white, in a
-5x7 font at 3x3 pixels a dot:
+  opaque dark teal (`0xff008080`, `a8r8g8b8`) and draws two white status lines
+  (`B=... P=...` and `S=... M=...`) at `(8, 0)` before jumping to the kernel.
+  (The top byte must be `0xFF` because CLCD layer 0 blends alpha.)  A changed
+  screen means the loader ran past `iBEC.upgrade`'s `0x80000090` random-seed
+  patch; live NetBSD kernel text scrolling on top confirms `genfb0`/`wsdisplay0`
+  took over the framebuffer.  Note: the loader reads the CLCD registers
+  (`0xa104000`, layer 0 base at `+0x44`, scanned line at `+0x54`) only for
+  diagnostics and does not write them.
+- **USB CDC-ECM + CDC-ACM.**  When `applea5udc0` attaches, the host sees
+  `0525:a4aa` (`<NetBSD A5 CDC ECM+ACM>`) at 480 Mbps High-Speed even without
+  a 30-pin serial cable.
 
-  ```text
-  R2=... R3=...
-  R0=... R1=...
-  ```
-
-  Those are what iBEC handed over, before the loader touched anything.  The
-  lines are drawn within the first milliseconds and the loader then holds the
-  frame for about five seconds: the panel stops scanning shortly after the
-  hand-off, so anything drawn later is never shown.
-- **The framebuffer console, and why the panel stops.**  NetBSD's
-  `arm_simplefb` only looks for a `simple-framebuffer` node under `/chosen`,
-  and `/chosen` needs `#address-cells`/`#size-cells` for its `reg` to decode.
-  With both in place the kernel reports `genfb0 at simplebus2` and
-  `wsdisplay0 at genfb0: console` and draws to the panel -- in QEMU.  On the
-  iPad the panel is not scanned after the hand-off: a probe that repainted the
-  whole framebuffer red after a five-second hold showed nothing.  The loader's
-  frame is the last one the display ever scans, so no output written after the
-  jump (genfb included) is visible until NetBSD has a display-controller
-  driver that initialises the panel itself.  The controller is the CLCD at
-  `0xa104000`: layer 0's base is at `+0x44`, the scanned line at `+0x54`, and
-  its clock is behind a `clock-gates` entry in the ADT.  The loader reads those
-  registers for its report but no longer writes them -- a write from the
-  loader was still in effect when iOS next booted, which showed a column of
-  loader text on the iOS screen and ended in a restart.
-- **USB CDC-ACM.**  From `applea5udc0` onward the same messages also reach the
 ## The deadline
 
 The kernel arms a 120-second watchdog deadline at attach and nothing pets it,

@@ -37,7 +37,7 @@
 #error "LOADER_WDT_SECONDS must be between 1 and 178 (32-bit 24 MHz limit)"
 #endif
 #ifndef LOADER_HOLD_SECONDS
-#define LOADER_HOLD_SECONDS 2
+#define LOADER_HOLD_SECONDS 1
 #endif
 #if LOADER_HOLD_SECONDS < 0 || LOADER_HOLD_SECONDS >= LOADER_WDT_SECONDS
 #error "LOADER_HOLD_SECONDS must be smaller than LOADER_WDT_SECONDS"
@@ -56,9 +56,7 @@
 #endif
 #define	LOADER_FB_STRIDE	4096
 #define	LOADER_FB_WIDTH		1024
-#define	LOADER_FB_BAND_ROWS	64
-#define	LOADER_FB_TEAL_START	480
-#define	LOADER_FB_TEAL_ROWS	(768 - LOADER_FB_TEAL_START)
+#define	LOADER_FB_FILL_ROWS	384
 #define	PL310_BASE		0x3e000000
 #define	CLCD_L0_CTRL		0x3a104040
 #define	CLCD_L0_BASE		0x3a104044
@@ -76,10 +74,10 @@
 	.global	a5_boot_start
 a5_boot_start:
 	b	a5_reset_entry		@ 0x80000000 Reset
-	b	a5_exc_undef		@ 0x80000004 Undef
+	b	a5_park_secondary	@ 0x80000004 Undef
 	b	a5_park_secondary	@ 0x80000008 SVC
-	b	a5_exc_pabt		@ 0x8000000c Prefetch Abort
-	b	a5_exc_dabt		@ 0x80000010 Data Abort
+	b	a5_park_secondary	@ 0x8000000c Prefetch Abort
+	b	a5_park_secondary	@ 0x80000010 Data Abort
 	b	a5_park_secondary	@ 0x80000014 Reserved
 	b	a5_park_secondary	@ 0x80000018 IRQ
 	b	a5_park_secondary	@ 0x8000001c FIQ
@@ -100,36 +98,30 @@ a5_reset_entry:
 	bne	a5_park_secondary
 
 a5_boot_main:
+	b	a5_boot_main_high
+
+	@ iBEC (iBoot-2261.30.37 @ 0x9ff1bade -> 0x9ff204b4) overwrites the
+	@ 16 bytes at 0x80000090..0x8000009f with an AES-derived random seed
+	@ after loading the Mach-O and right before jumping to 0x80000000.
+	@ Reserve 0x44..0xff so no loader code or literal ever lands there.
+	.if (. - a5_boot_start) > 0x44
+	.error "entry stub grew past 0x44 into iBEC random-seed reservation"
+	.endif
+	.org	0x100
+a5_boot_main_high:
 	@ Capture entry SCTLR in r9 for the diagnostic header and cache check.
 	@ Do not touch the stack until L1 and PL310 L2 are flushed and disabled
 	@ so dirty stack lines cannot be evicted back over uncached writes.
 	mrc	p15, 0, r9, c1, c0, 0
-
-	@ Checkpoint 0 (RED): entered 0x80000000 on CPU0 (before VBAR/WDT/MMU).
-	mov	r0, #0
-	ldr	r1, =0xffff0000
-	call	fb_band
 
 	@ Ensure low ARM exception vectors (V=0, TE=0) and point VBAR at
 	@ 0x80000000 before anything can fault.
 	bic	r0, r9, #0x2000			@ V: low vectors (use VBAR)
 	bic	r0, r0, #0x40000000		@ TE: ARM exception state
 	mcr	p15, 0, r0, c1, c0, 0
-	isb
-
-	@ Checkpoint 1 (ORANGE): SCTLR updated (V=0, TE=0).
-	mov	r0, #1
-	ldr	r1, =0xffff8000
-	call	fb_band
-
 	mov	r0, #0x80000000
 	mcr	p15, 0, r0, c12, c0, 0		@ VBAR
 	isb
-
-	@ Checkpoint 2 (YELLOW): VBAR = 0x80000000 installed.
-	mov	r0, #2
-	ldr	r1, =0xffffff00
-	call	fb_band
 
 	@ Arm the watchdog at physical 0x3f103020 before any cache/L2 polling
 	@ so a hang returns to iOS instead of parking the iPad.  Clear
@@ -139,15 +131,6 @@ a5_boot_main:
 	mov	r1, #0
 	str	r1, [r0, #0x0c]
 	dsb
-	str	r1, [r0, #0x00]
-	dsb
-
-	@ Checkpoint 3 (LIME): WDT_CTRL=0 and WDT_CUR=0 stores completed.
-	mov	r0, #3
-	ldr	r1, =0xff80ff00
-	call	fb_band
-
-	ldr	r0, =0x3f103020
 	ldr	r3, =(LOADER_WDT_SECONDS * 24000000)
 	mov	r4, #256
 .Lwdt_clr:
@@ -163,12 +146,7 @@ a5_boot_main:
 	bcc	.Lwdt_arm
 	subs	r4, r4, #1
 	bne	.Lwdt_clr
-	@ CUR_TIME did not clear below UINT32_MAX - delta; still arm before
-	@ wrap if CUR_TIME is a real live counter (not unmodeled 0xffffffff)
-	@ with at least ~11s remaining.
-	cmp	r2, #0xf0000000
-	bhs	.Lwdt_done
-	ldr	r1, =0xffffff00
+	b	.Lwdt_done			@ clear failed; do not arm short bite
 .Lwdt_arm:
 	str	r1, [r0, #0x04]
 	mov	r1, #0
@@ -179,11 +157,6 @@ a5_boot_main:
 	dsb
 	ldr	r1, [r0, #0x0c]
 .Lwdt_done:
-
-	@ Checkpoint 4 (GREEN): WDT armed.
-	mov	r0, #4
-	ldr	r1, =0xff00ff00
-	call	fb_band
 
 	@ On ARM Cortex-A9 < r3p0 (Apple A5 is 0x412fc095/8, entered by iBEC in
 	@ secure SVC), apply errata 743622 (store buffer hazard, diag bit 6)
@@ -205,15 +178,7 @@ a5_boot_main:
 	mcr	p15, 0, r2, c15, c0, 1
 	isb
 0:
-	@ Checkpoint 5 (TEAL): Cortex-A9 errata done.
-	mov	r0, #5
-	ldr	r1, =0xff00ff80
-	call	fb_band
-
-	@ Follow ARMv7 cache teardown order: clear SCTLR.C and Z first (while
-	@ keeping MMU M=1 if it was on) so no new L1 D-cache lines can allocate
-	@ during L1 or L2 maintenance, then clean+invalidate L1 (if C was on)
-	@ and PL310 L2 to DRAM before disabling MMU and I-cache.
+	@ Clean+invalidate L1 D-cache if SCTLR.C was on (skipped when caches off).
 	tst	r9, #4
 	beq	1f
 	mrc	p15, 0, r0, c1, c0, 0
@@ -224,10 +189,7 @@ a5_boot_main:
 	isb
 	call	v7_flush_dcache_all
 1:
-	@ On Cortex-A9 (Apple A5; QEMU virt runs cortex-a7/a15), clean and
-	@ invalidate PL310 L2 to DRAM BEFORE turning off MMU/I-cache so all
-	@ loader instructions, literal pools, kernel and DTB are visible in
-	@ DRAM.  Returns r8 = 1 if PL310 was enabled (and needs disabling).
+	@ On Cortex-A9 (Apple A5), clean and invalidate PL310 L2 if enabled.
 	mov	r8, #0
 	mrc	p15, 0, r0, c0, c0, 0		@ MIDR
 	ubfx	r0, r0, #4, #12
@@ -236,8 +198,7 @@ a5_boot_main:
 	bne	2f
 	call	l2x0_clean_inv_all
 2:
-	@ Disable MMU, D-cache, I-cache and branch prediction (zero stores or
-	@ L1 allocations happened after the L1/L2 cleans above).
+	@ Disable MMU, D-cache, I-cache and branch prediction.
 	mrc	p15, 0, r0, c1, c0, 0		@ SCTLR
 	bic	r0, r0, #1			@ M: MMU
 	bic	r0, r0, #4			@ C: D-cache
@@ -255,8 +216,7 @@ a5_boot_main:
 	dsb
 	isb
 
-	@ Now that L1 D-cache is off, disable PL310 if it was enabled (NetBSD
-	@ APPLE_A5 has no PL310 driver).
+	@ Disable PL310 if it was enabled (NetBSD APPLE_A5 has no PL310 driver).
 	cmp	r8, #0
 	beq	3f
 	ldr	r0, =PL310_BASE
@@ -264,30 +224,28 @@ a5_boot_main:
 	str	r1, [r0, #0x100]		@ CONTROL = 0
 	dsb
 3:
-	@ Checkpoint 6 (CYAN): L1/L2 flush + MMU/caches/PL310 off.
-	mov	r0, #6
-	ldr	r1, =0xff00ffff
-	call	fb_band
-
 	ldr	sp, =LOADER_STACK_TOP
 
 	@ Print UART banner (best effort, bounded poll).
 	adr	r0, m_banner
 	call	puts
 
-	@ Checkpoint 7 (SKY BLUE): UART0 banner completed.
-	mov	r0, #7
-	ldr	r1, =0xff0080ff
-	call	fb_band
-
-	@ Paint a compact status header on band 10 (row 648) with opaque white.
+	@ Paint a compact B=/P=/S=/M= diagnostic header at top-left and opaque
+	@ dark teal in the lower half (a8r8g8b8 panel, caches off).
 	call	fb_draw
 
-	@ Hold the loader frame for LOADER_HOLD_SECONDS using the 24 MHz WDT
-	@ counter on real ARM Cortex-A9 hardware so the diagnostic text and
-	@ checkpoint bands are visible on the panel before NetBSD's genfb clears
-	@ the screen.  Bounded by a loop cap so a non-incrementing counter
-	@ exits cleanly, and skipped on non-A9 cores (QEMU).
+	ldr	r0, =LOADER_FB_BASE
+	ldr	r3, =(LOADER_FB_FILL_ROWS * LOADER_FB_STRIDE)
+	add	r0, r0, r3
+	ldr	r1, =(LOADER_FB_FILL_ROWS * LOADER_FB_WIDTH)
+	ldr	r2, =0xff008080		@ a8r8g8b8, opaque dark teal
+6:	str	r2, [r0], #4
+	subs	r1, r1, #1
+	bne	6b
+	dsb
+
+	@ Briefly hold the loader checkpoint on Cortex-A9 hardware before
+	@ NetBSD's genfb clears the screen for the kernel console.
 #if LOADER_HOLD_SECONDS > 0
 	mrc	p15, 0, r0, c0, c0, 0		@ MIDR
 	ldr	r1, =0xff00fff0
@@ -307,52 +265,12 @@ a5_boot_main:
 	bne	7b
 8:
 #endif
-	@ Checkpoint 8 (BLUE): exiting loader, jumping to trampoline 0x80008000.
-	mov	r0, #8
-	ldr	r1, =0xff0000ff
-	call	fb_band
-
 	@ Enter the trampoline immediately: r0 = 0, r1 = ~0, r2 = DTB.
 	mov	r0, #0
 	mvn	r1, #0
 	ldr	r2, =LOADER_DTB
 	ldr	r3, =LOADER_ENTRY
 	bx	r3
-
-	@ Exception indicators on rightmost band 11 (rows 704..767):
-	@ WHITE = Undef, GRAY = Prefetch Abort, PINK = Data Abort.
-a5_exc_undef:
-	cpsid	if
-	mov	r0, #11
-	ldr	r1, =0xffffffff
-	call	fb_band
-	b	a5_park_secondary
-a5_exc_pabt:
-	cpsid	if
-	mov	r0, #11
-	ldr	r1, =0xff808080
-	call	fb_band
-	b	a5_park_secondary
-a5_exc_dabt:
-	cpsid	if
-	mov	r0, #11
-	ldr	r1, =0xffff40c0
-	call	fb_band
-	b	a5_park_secondary
-
-	.balign	4
-	@ Stackless framebuffer band painter: r0 = band index (0..11),
-	@ r1 = opaque a8r8g8b8 color.  Clobbers r0, r2, r3; preserves r4-r11.
-fb_band:
-	ldr	r2, =LOADER_FB_BASE
-	add	r2, r2, r0, lsl #18		@ band * 64 rows * 4096 stride
-	mov	r3, #(LOADER_FB_BAND_ROWS * LOADER_FB_WIDTH)
-.Lfb_band_loop:
-	str	r1, [r2], #4
-	subs	r3, r3, #1
-	bne	.Lfb_band_loop
-	dsb
-	bx	lr
 
 	.balign	4
 m_banner:
@@ -481,7 +399,7 @@ putc:
 fb_draw:
 	push	{r4-r9, lr}
 	mov	r0, #8
-	mov	r1, #648
+	mov	r1, #0
 	call	fb_setcursor
 	mrc	p15, 0, r0, c0, c0, 0		@ MIDR
 	ubfx	r0, r0, #4, #12
