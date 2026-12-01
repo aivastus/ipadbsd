@@ -42,6 +42,16 @@ device applea5rtc
 attach applea5rtc at fdt with apple_a5_rtc
 file arch/arm/apple/apple_a5_rtc.c apple_a5_rtc
 
+# Apple A5 PL310 1 MB L2 cache + CIF
+device applea5l2cc: mpcorebus
+attach applea5l2cc at fdt with apple_a5_l2cc
+file arch/arm/apple/apple_a5_l2cc.c apple_a5_l2cc
+
+# Apple A5 PMGR CPU frequency measurement & DVFS
+device applea5cpufreq
+attach applea5cpufreq at fdt with apple_a5_cpufreq
+file arch/arm/apple/apple_a5_cpufreq.c apple_a5_cpufreq
+
 # Apple A5 SDIO
 attach sdhc at fdt with apple_a5_sdhc
 file arch/arm/apple/apple_a5_sdhc.c apple_a5_sdhc

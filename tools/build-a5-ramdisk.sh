@@ -114,6 +114,8 @@ if [ "$SKIP_KERNEL" -eq 0 ]; then
 		"$ROOT/tools/apple_a5_clk.c" \
 		"$ROOT/tools/apple_a5_udc.c" \
 		"$ROOT/tools/apple_a5_rtc.c" \
+		"$ROOT/tools/apple_a5_l2cc.c" \
+		"$ROOT/tools/apple_a5_cpufreq.c" \
 		"$ROOT/tools/apple_a5_mpstart.S" \
 		"$ROOT/tools/apple_a5_pmu.h" \
 		"$D13:$D13_SRC/sys/arch/arm/apple/"
@@ -262,8 +264,8 @@ rm -rf "$R"
 mkdir -p "$R/sbin" "$R/bin" "$R/usr/sbin" "$R/usr/bin" "$R/usr/share/misc" \
 	"$R/etc/ssh" "$R/dev/pts" "$R/tmp" "$R/root/.ssh" "$R/var/run/mdnsd" \
 	"$R/var/log" "$R/var/empty" "$R/var/chroot/sshd" "$R/var/chroot/dhcpcd" \
-	"$R/var/db/dhcpcd" "$R/libdata/firmware/if_bwfm"
-chmod 1777 "$R/tmp" "$R/var/run/mdnsd"
+	"$R/var/db/dhcpcd" "$R/var/tmp/vi.recover" "$R/libdata/firmware/if_bwfm"
+chmod 1777 "$R/tmp" "$R/var/run/mdnsd" "$R/var/tmp" "$R/var/tmp/vi.recover"
 chmod 700 "$R/root" "$R/root/.ssh"
 chmod 755 "$R/var/empty" "$R/var/chroot/sshd" "$R/var/chroot/dhcpcd" "$R/dev/pts"
 STRIP="$T/bin/armv7--netbsdelf-eabihf-strip"
@@ -297,11 +299,11 @@ ln -sf /bin/true "$R/usr/bin/true"
 ln -sf /bin/false "$R/usr/bin/false"
 if [ -x "$T/bin/nbtic" ] && command -v infocmp >/dev/null 2>&1; then
 	: > /tmp/a5-terminfo.src
-	for term in vt100 vt220 xterm xterm-256color ansi dumb screen; do
+	for term in vt100 vt220 wsvt25 xterm xterm-256color ansi dumb screen screen-256color tmux-256color linux; do
 		infocmp -1 "$term" >> /tmp/a5-terminfo.src 2>/dev/null || true
 	done
 	if [ -s /tmp/a5-terminfo.src ]; then
-		"$T/bin/nbtic" -o "$R/usr/share/misc/terminfo.cdb" /tmp/a5-terminfo.src
+		"$T/bin/nbtic" -ax -o "$R/usr/share/misc/terminfo.cdb" /tmp/a5-terminfo.src
 		chmod 644 "$R/usr/share/misc/terminfo.cdb"
 	fi
 fi

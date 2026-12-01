@@ -23,6 +23,8 @@ cpu*		at fdt? pass 0
 
 # Console: the s5l UART that iBoot leaves running
 appleintc* at fdt? pass 1
+applea5l2cc* at fdt? pass 1
+arml2cc* at applea5l2cc?
 
 exuart*	at fdt?	pass 4
 
@@ -34,6 +36,7 @@ file-system PTYFS
 pseudo-device pty
 applea5wdog* at fdt?
 applea5rtc* at fdt?
+applea5cpufreq* at fdt?
 sdhc* at fdt?
 sdmmc* at sdmmcbus?
 bwfm* at sdmmc?

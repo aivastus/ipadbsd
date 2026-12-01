@@ -86,6 +86,25 @@
 			#interrupt-cells = <3>;
 		};
 
+		/*
+		 * PL310 1 MB L2 cache (0x3e000000) and Apple's CIF coherency
+		 * block (0x3fd00000).  CIF +0x1020/+0x1120 must be enabled
+		 * before PL310 on dual-core SMP.
+		 */
+		l2: cache-controller@e000000 {
+			compatible = "apple,s5l8940x-pl310", "arm,pl310-cache";
+			reg = <0xe000000 0x1000>, <0xfd00000 0x2000>;
+			cache-unified;
+			cache-level = <2>;
+			status = "okay";
+		};
+
+		cpufreq: cpufreq@f100000 {
+			compatible = "apple,s5l8940x-cpufreq";
+			reg = <0xf100000 0x4000>;
+			status = "okay";
+		};
+
 		uart0: serial@2500000 {
 			compatible = "apple,s5l-uart", "samsung,s3c6400-uart";
 			reg = <0x2500000 0x1000>;
