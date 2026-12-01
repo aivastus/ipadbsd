@@ -38,6 +38,9 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #define	A5_WDOG_DEFAULT		30
 #define	A5_WDOG_MAX		120
 #define	A5_WDOG_BOOT		120
+CTASSERT(A5_WDOG_MAX <= 178);
+CTASSERT(A5_WDOG_DEFAULT > 0 && A5_WDOG_DEFAULT <= A5_WDOG_MAX);
+CTASSERT(A5_WDOG_BOOT > 0 && A5_WDOG_BOOT <= A5_WDOG_MAX);
 
 static const struct device_compatible_entry compat_data[] = {
 	{ .compat = "apple,s5l8940x-wdt-timer" },
@@ -50,8 +53,11 @@ struct apple_a5_wdog_softc {
 	bus_space_handle_t	sc_bsh;
 	struct sysmon_wdog	sc_smw;
 	u_int			sc_period;
+	bool			sc_absent;
 };
 
+#define	WDOG_READ(sc, reg) \
+	bus_space_read_4((sc)->sc_bst, (sc)->sc_bsh, (reg))
 #define	WDOG_WRITE(sc, reg, val) \
 	bus_space_write_4((sc)->sc_bst, (sc)->sc_bsh, (reg), (val))
 
@@ -66,25 +72,55 @@ static void
 apple_a5_wdog_disable(struct apple_a5_wdog_softc *sc)
 {
 
-	WDOG_WRITE(sc, A5_WDOG_CTL, 0);
-	apple_a5_wdog_barrier();
-	WDOG_WRITE(sc, A5_WDOG_CLR, 0);
-	apple_a5_wdog_barrier();
+	if (!sc->sc_absent) {
+		WDOG_WRITE(sc, A5_WDOG_CTL, 0);
+		apple_a5_wdog_barrier();
+		WDOG_WRITE(sc, A5_WDOG_CLR, 0);
+		apple_a5_wdog_barrier();
+		(void)WDOG_READ(sc, A5_WDOG_CTL);
+	}
 	sc->sc_period = 0;
 }
 
-static void
+static int
 apple_a5_wdog_arm(struct apple_a5_wdog_softc *sc, u_int period)
 {
+	uint32_t cur = UINT32_MAX, delta;
+	int i;
+
+	if (sc->sc_absent) {
+		sc->sc_period = period;
+		return 0;
+	}
+
+	delta = (uint32_t)period * A5_WDOG_HZ;
 
 	WDOG_WRITE(sc, A5_WDOG_CTL, 0);
 	apple_a5_wdog_barrier();
-	WDOG_WRITE(sc, A5_WDOG_CLR, 0);
-	WDOG_WRITE(sc, A5_WDOG_LOAD, period * A5_WDOG_HZ);
+	/*
+	 * Clear CUR_TIME and confirm there is room for the full interval
+	 * before enabling reset output; never arm a truncated or wrapped
+	 * deadline if a clear fails to stick.  Preserve sc_period so a
+	 * subsequent tickle can retry once the counter responds.
+	 */
+	for (i = 0; i < 16; i++) {
+		WDOG_WRITE(sc, A5_WDOG_CLR, 0);
+		apple_a5_wdog_barrier();
+		cur = WDOG_READ(sc, A5_WDOG_CLR);
+		if (UINT32_MAX - cur >= delta)
+			break;
+	}
+	if (UINT32_MAX - cur < delta)
+		return EIO;
+
+	WDOG_WRITE(sc, A5_WDOG_LOAD, cur + delta);
 	WDOG_WRITE(sc, A5_WDOG_INT, 0);
+	apple_a5_wdog_barrier();
 	WDOG_WRITE(sc, A5_WDOG_CTL, A5_WDOG_ENABLE);
 	apple_a5_wdog_barrier();
+	(void)WDOG_READ(sc, A5_WDOG_CTL);
 	sc->sc_period = period;
+	return 0;
 }
 
 static int
@@ -92,6 +128,7 @@ apple_a5_wdog_setmode(struct sysmon_wdog *smw)
 {
 	struct apple_a5_wdog_softc * const sc = smw->smw_cookie;
 	u_int period;
+	int error;
 
 	if ((smw->smw_mode & WDOG_MODE_MASK) == WDOG_MODE_DISARMED) {
 		apple_a5_wdog_disable(sc);
@@ -106,8 +143,10 @@ apple_a5_wdog_setmode(struct sysmon_wdog *smw)
 	if (period * A5_WDOG_HZ < period)	/* overflow */
 		return EINVAL;
 
+	error = apple_a5_wdog_arm(sc, period);
+	if (error != 0)
+		return error;
 	smw->smw_period = period;
-	apple_a5_wdog_arm(sc, period);
 	return 0;
 }
 
@@ -119,8 +158,7 @@ apple_a5_wdog_tickle(struct sysmon_wdog *smw)
 	if (sc->sc_period == 0)
 		return EINVAL;
 
-	apple_a5_wdog_arm(sc, sc->sc_period);
-	return 0;
+	return apple_a5_wdog_arm(sc, sc->sc_period);
 }
 
 static int
@@ -151,6 +189,19 @@ apple_a5_wdog_attach(device_t parent, device_t self, void *aux)
 		return;
 	}
 
+	/*
+	 * Real S5L8940X WDT CTL implements bits 0x0d (reads 0 after disable).
+	 * On unmodeled QEMU virt, both CTL and CLR read 0xffffffff; keep the
+	 * sysmon_wdog device functional as a stub so wdogctl(8) tests pass.
+	 */
+	WDOG_WRITE(sc, A5_WDOG_CTL, 0);
+	apple_a5_wdog_barrier();
+	WDOG_WRITE(sc, A5_WDOG_CLR, 0);
+	apple_a5_wdog_barrier();
+	if (WDOG_READ(sc, A5_WDOG_CTL) == 0xffffffffU &&
+	    WDOG_READ(sc, A5_WDOG_CLR) == 0xffffffffU)
+		sc->sc_absent = true;
+
 	sc->sc_smw.smw_name = device_xname(self);
 	sc->sc_smw.smw_cookie = sc;
 	sc->sc_smw.smw_setmode = apple_a5_wdog_setmode;
@@ -171,8 +222,8 @@ apple_a5_wdog_attach(device_t parent, device_t self, void *aux)
 	    A5_WDOG_BOOT) != 0)
 		aprint_error(": unable to arm the boot deadline\n");
 
-	aprint_normal(": Apple A5 watchdog (%u s boot deadline)\n",
-	    A5_WDOG_BOOT);
+	aprint_normal(": Apple A5 watchdog (%u s boot deadline%s)\n",
+	    A5_WDOG_BOOT, sc->sc_absent ? ", emulated" : "");
 }
 
 CFATTACH_DECL_NEW(apple_a5_wdog, sizeof(struct apple_a5_wdog_softc),

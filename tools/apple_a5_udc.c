@@ -112,10 +112,14 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #define	GUSBCFG_FORCEHSTMODE	(1U << 29)
 #define	GUSBCFG_USBTRDTIM_MASK	(0xfU << 10)
 #define	GUSBCFG_USBTRDTIM(v)	((v) << 10)
+#define	GUSBCFG_PHYSEL		(1U << 6)
+#define	GUSBCFG_ULPI_UTMI_SEL	(1U << 4)
 #define	GUSBCFG_PHYIF16		(1U << 3)
+#define	GUSBCFG_TOUTCAL_MASK	0x7U
 
 /* GRSTCTL. */
 #define	GRSTCTL_CSFTRST		(1U << 0)
+#define	GRSTCTL_RXFFLSH		(1U << 4)
 #define	GRSTCTL_TXFFLSH		(1U << 5)
 #define	GRSTCTL_TXFNUM(v)	((v) << 6)
 #define	GRSTCTL_AHBIDLE		(1U << 31)
@@ -468,17 +472,38 @@ apple_a5_udc_arm_acm_out(struct apple_a5_udc_softc *sc)
 	SET4(sc, DWC2_DOEPCTL(6), DXEPCTL_EPENA | DXEPCTL_CNAK);
 }
 
-static void
+static int
+apple_a5_udc_flush_rxfifo(struct apple_a5_udc_softc *sc)
+{
+	int i;
+
+	WR4(sc, DWC2_GRSTCTL, GRSTCTL_RXFFLSH);
+	for (i = 0; i < 1000; i++) {
+		if ((RD4(sc, DWC2_GRSTCTL) & GRSTCTL_RXFFLSH) == 0) {
+			/* Allow >= 3 PHY clocks before accessing FIFO/registers. */
+			apple_a5_udc_delay(1);
+			return 0;
+		}
+		apple_a5_udc_delay(1);
+	}
+	return ETIMEDOUT;
+}
+
+static int
 apple_a5_udc_flush_txfifo(struct apple_a5_udc_softc *sc, u_int fifo)
 {
 	int i;
 
 	WR4(sc, DWC2_GRSTCTL, GRSTCTL_TXFNUM(fifo) | GRSTCTL_TXFFLSH);
 	for (i = 0; i < 1000; i++) {
-		if ((RD4(sc, DWC2_GRSTCTL) & GRSTCTL_TXFFLSH) == 0)
-			break;
+		if ((RD4(sc, DWC2_GRSTCTL) & GRSTCTL_TXFFLSH) == 0) {
+			/* Allow >= 3 PHY clocks before accessing FIFO/registers. */
+			apple_a5_udc_delay(1);
+			return 0;
+		}
 		apple_a5_udc_delay(1);
 	}
+	return ETIMEDOUT;
 }
 
 static void
@@ -1252,25 +1277,12 @@ apple_a5_udc_phy_init(struct apple_a5_udc_softc *sc)
 static int
 apple_a5_udc_hw_init(struct apple_a5_udc_softc *sc)
 {
-	uint32_t gusbcfg, trdtim;
-	int i;
+	uint32_t gusbcfg;
+	int error, i;
 
 	WR4(sc, DWC2_PCGCTL, 0);
 	WR4(sc, DWC2_GINTMSK, 0);
 	WR4(sc, DWC2_GAHBCFG, 0);
-
-	gusbcfg = RD4(sc, DWC2_GUSBCFG);
-	trdtim = (gusbcfg & GUSBCFG_PHYIF16) != 0 ? 5 : 9;
-	WR4(sc, DWC2_GUSBCFG,
-	    (gusbcfg & ~(GUSBCFG_FORCEHSTMODE | GUSBCFG_USBTRDTIM_MASK)) |
-	    GUSBCFG_FORCEDEVMODE | GUSBCFG_USBTRDTIM(trdtim));
-	for (i = 0; i < 200; i++) {
-		if ((RD4(sc, DWC2_GINTSTS) & GINTSTS_CURMODE_HOST) == 0)
-			break;
-		apple_a5_udc_delay(1000);
-	}
-	if (i == 200)
-		return ETIMEDOUT;
 
 	for (i = 0; i < 1000; i++) {
 		if ((RD4(sc, DWC2_GRSTCTL) & GRSTCTL_AHBIDLE) != 0)
@@ -1280,6 +1292,17 @@ apple_a5_udc_hw_init(struct apple_a5_udc_softc *sc)
 	if (i == 1000)
 		return ETIMEDOUT;
 
+	/*
+	 * Select 16-bit UTMI+ interface BEFORE core soft reset (DWC2
+	 * requires CSFTRST after changing PHYSEL / ULPI_UTMI_SEL / PHYIF16),
+	 * then apply the final turnaround timing and forced device mode
+	 * after CSFTRST completes.  Live K94 value: 0x4000140f.
+	 */
+	gusbcfg = RD4(sc, DWC2_GUSBCFG);
+	WR4(sc, DWC2_GUSBCFG,
+	    (gusbcfg & ~(GUSBCFG_PHYSEL | GUSBCFG_ULPI_UTMI_SEL)) |
+	    GUSBCFG_PHYIF16);
+
 	SET4(sc, DWC2_GRSTCTL, GRSTCTL_CSFTRST);
 	for (i = 0; i < 1000; i++) {
 		if ((RD4(sc, DWC2_GRSTCTL) & GRSTCTL_CSFTRST) == 0)
@@ -1288,7 +1311,24 @@ apple_a5_udc_hw_init(struct apple_a5_udc_softc *sc)
 	}
 	if (i == 1000)
 		return ETIMEDOUT;
+	for (i = 0; i < 1000; i++) {
+		if ((RD4(sc, DWC2_GRSTCTL) & GRSTCTL_AHBIDLE) != 0)
+			break;
+		apple_a5_udc_delay(10);
+	}
+	if (i == 1000)
+		return ETIMEDOUT;
 	apple_a5_udc_delay(1000);
+
+	/*
+	 * Apply final device-mode turnaround/timeout settings after reset
+	 * without altering PHY interface selection again.
+	 */
+	gusbcfg = RD4(sc, DWC2_GUSBCFG);
+	WR4(sc, DWC2_GUSBCFG,
+	    (gusbcfg & ~(GUSBCFG_FORCEHSTMODE | GUSBCFG_USBTRDTIM_MASK |
+	     GUSBCFG_TOUTCAL_MASK)) |
+	    GUSBCFG_FORCEDEVMODE | GUSBCFG_USBTRDTIM(5) | 7U);
 	for (i = 0; i < 200; i++) {
 		if ((RD4(sc, DWC2_GINTSTS) & GINTSTS_CURMODE_HOST) == 0)
 			break;
@@ -1306,20 +1346,30 @@ apple_a5_udc_hw_init(struct apple_a5_udc_softc *sc)
 	WR4(sc, DWC2_DCTL, DCTL_SFTDISCON | DCTL_PWRONPRGDONE);
 
 	/*
-	 * FIFO layout (1344 words total, within A5's proven 1664-word budget):
+	 * FIFO layout (1376 words total, within A5's 2024-word SPRAM;
+	 * DIEPTXF(2) is explicitly assigned so its reset default cannot
+	 * overlap EP3):
 	 *   RX   512 words @ 0
 	 *   EP0  128 words @ 512
 	 *   EP1   32 words @ 640  (16 B interrupt notify)
-	 *   EP3  512 words @ 672  (2048 B: full Ethernet frame)
-	 *   EP4   32 words @ 1184 (16 B interrupt notify)
-	 *   EP5  128 words @ 1216 (ACM console TX)
+	 *   EP2   32 words @ 672  (unused IN slot)
+	 *   EP3  512 words @ 704  (2048 B: full Ethernet frame)
+	 *   EP4   32 words @ 1216 (16 B interrupt notify)
+	 *   EP5  128 words @ 1248 (ACM console TX)
 	 */
 	WR4(sc, DWC2_GRXFSIZ, 512);
 	WR4(sc, DWC2_GNPTXFSIZ, (128 << 16) | 512);
 	WR4(sc, DWC2_DIEPTXF(1), (32 << 16) | 640);
-	WR4(sc, DWC2_DIEPTXF(3), (512 << 16) | 672);
-	WR4(sc, DWC2_DIEPTXF(4), (32 << 16) | 1184);
-	WR4(sc, DWC2_DIEPTXF(5), (128 << 16) | 1216);
+	WR4(sc, DWC2_DIEPTXF(2), (32 << 16) | 672);
+	WR4(sc, DWC2_DIEPTXF(3), (512 << 16) | 704);
+	WR4(sc, DWC2_DIEPTXF(4), (32 << 16) | 1216);
+	WR4(sc, DWC2_DIEPTXF(5), (128 << 16) | 1248);
+	error = apple_a5_udc_flush_txfifo(sc, 0x10);
+	if (error != 0)
+		return error;
+	error = apple_a5_udc_flush_rxfifo(sc);
+	if (error != 0)
+		return error;
 
 	WR4(sc, DWC2_DIEPMSK,
 	    DXEPINT_XFERCOMPL | DXEPINT_TIMEOUT | DXEPINT_AHBERR |
@@ -1343,6 +1393,7 @@ static void
 apple_a5_udc_connect(struct apple_a5_udc_softc *sc)
 {
 
+	WR4(sc, DWC2_GINTSTS, 0xffffffff);
 	WR4(sc, DWC2_GINTMSK,
 	    GINTSTS_USBRST | GINTSTS_ENUMDONE | GINTSTS_IEPINT |
 	    GINTSTS_OEPINT | GINTSTS_RXFLVL | GINTSTS_USBSUSP |

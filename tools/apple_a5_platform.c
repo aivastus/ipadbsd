@@ -486,6 +486,8 @@ static void
 apple_a5_platform_reset(void)
 {
 	const bus_space_handle_t bsh = (bus_space_handle_t)APPLE_A5_WDT_VA;
+	uint32_t cur = UINT32_MAX, bite;
+	int i;
 
 	if (!apple_a5_wdt_mapped) {
 		aprint_error("apple_a5: watchdog not mapped; reset unavailable\n");
@@ -495,13 +497,23 @@ apple_a5_platform_reset(void)
 
 	bus_space_write_4(&arm_generic_bs_tag, bsh, APPLE_A5_WDT_CTL, 0);
 	__asm volatile("dsb" ::: "memory");
-	bus_space_write_4(&arm_generic_bs_tag, bsh, APPLE_A5_WDT_CLR, 0);
-	bus_space_write_4(&arm_generic_bs_tag, bsh, APPLE_A5_WDT_LOAD,
-	    APPLE_A5_WDT_HZ);
+	for (i = 0; i < 16; i++) {
+		bus_space_write_4(&arm_generic_bs_tag, bsh, APPLE_A5_WDT_CLR, 0);
+		__asm volatile("dsb" ::: "memory");
+		cur = bus_space_read_4(&arm_generic_bs_tag, bsh,
+		    APPLE_A5_WDT_CLR);
+		if (UINT32_MAX - cur >= APPLE_A5_WDT_HZ)
+			break;
+	}
+	bite = (UINT32_MAX - cur < APPLE_A5_WDT_HZ) ?
+	    (cur + (APPLE_A5_WDT_HZ / 1000)) : (cur + APPLE_A5_WDT_HZ);
+	bus_space_write_4(&arm_generic_bs_tag, bsh, APPLE_A5_WDT_LOAD, bite);
 	bus_space_write_4(&arm_generic_bs_tag, bsh, APPLE_A5_WDT_INT, 0);
+	__asm volatile("dsb" ::: "memory");
 	bus_space_write_4(&arm_generic_bs_tag, bsh, APPLE_A5_WDT_CTL,
 	    APPLE_A5_WDT_ENABLE);
 	__asm volatile("dsb" ::: "memory");
+	(void)bus_space_read_4(&arm_generic_bs_tag, bsh, APPLE_A5_WDT_CTL);
 
 	for (;;)
 		__asm volatile("wfi");

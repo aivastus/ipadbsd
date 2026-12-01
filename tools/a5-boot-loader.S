@@ -33,6 +33,15 @@
 #ifndef LOADER_WDT_SECONDS
 #define LOADER_WDT_SECONDS 120
 #endif
+#if LOADER_WDT_SECONDS <= 0 || LOADER_WDT_SECONDS > 178
+#error "LOADER_WDT_SECONDS must be between 1 and 178 (32-bit 24 MHz limit)"
+#endif
+#ifndef LOADER_HOLD_SECONDS
+#define LOADER_HOLD_SECONDS 2
+#endif
+#if LOADER_HOLD_SECONDS < 0 || LOADER_HOLD_SECONDS >= LOADER_WDT_SECONDS
+#error "LOADER_HOLD_SECONDS must be smaller than LOADER_WDT_SECONDS"
+#endif
 #ifndef LOADER_DTB
 #define LOADER_DTB 0x81000000
 #endif
@@ -104,19 +113,56 @@ a5_boot_main:
 	isb
 
 	@ Arm the watchdog at physical 0x3f103020 before any cache/L2 polling
-	@ so a hang returns to iOS instead of parking the iPad.
+	@ so a hang returns to iOS instead of parking the iPad.  Clear
+	@ CUR_TIME and verify there is room for the full interval before
+	@ enabling reset output (avoiding an immediate bite if clear fails).
 	ldr	r0, =0x3f103020
 	mov	r1, #0
 	str	r1, [r0, #0x0c]
 	dsb
+	ldr	r3, =(LOADER_WDT_SECONDS * 24000000)
+	mov	r4, #16
+.Lwdt_clr:
+	mov	r1, #0
 	str	r1, [r0, #0x00]
-	ldr	r1, =(LOADER_WDT_SECONDS * 24000000)
+	dsb
+	ldr	r2, [r0, #0x00]
+	adds	r1, r2, r3
+	bcc	.Lwdt_arm
+	subs	r4, r4, #1
+	bne	.Lwdt_clr
+	b	.Lwdt_done			@ clear failed; do not arm instant bite
+.Lwdt_arm:
 	str	r1, [r0, #0x04]
 	mov	r1, #0
 	str	r1, [r0, #0x08]
+	dsb
 	mov	r1, #4
 	str	r1, [r0, #0x0c]
 	dsb
+	ldr	r1, [r0, #0x0c]
+.Lwdt_done:
+
+	@ On ARM Cortex-A9 < r3p0 (Apple A5 is 0x412fc095/8, entered by iBEC in
+	@ secure SVC), apply errata 743622 (store buffer hazard, diag bit 6)
+	@ and 751472 (ICIALLUIS hang, diag bit 11).  Check both implementer
+	@ (0x41) and part (0xc09); skip entirely on r3p0+ and non-A9 cores.
+	mrc	p15, 0, r0, c0, c0, 0		@ MIDR
+	ldr	r1, =0xff00fff0
+	and	r1, r0, r1
+	ldr	r2, =0x4100c090			@ ARM Cortex-A9
+	cmp	r1, r2
+	bne	0f
+	ubfx	r1, r0, #20, #4			@ variant (rX)
+	cmp	r1, #3
+	bhs	0f
+	mrc	p15, 0, r2, c15, c0, 1		@ diagnostic control (secure)
+	cmp	r1, #2
+	orreq	r2, r2, #(1 << 6)		@ erratum 743622 (r2p*)
+	orr	r2, r2, #(1 << 11)		@ erratum 751472 (< r3p0)
+	mcr	p15, 0, r2, c15, c0, 1
+	isb
+0:
 
 	@ Follow ARMv7 cache teardown order: clear SCTLR.C and Z first (while
 	@ keeping MMU M=1 if it was on) so no new L1 D-cache lines can allocate
@@ -192,6 +238,30 @@ a5_boot_main:
 	bne	6b
 	dsb
 
+	@ Hold the loader frame for LOADER_HOLD_SECONDS using the 24 MHz WDT
+	@ counter on real ARM Cortex-A9 hardware so the diagnostic text and
+	@ teal checkpoint are visible on the panel before NetBSD's genfb clears
+	@ the screen.  Bounded by a loop cap so a non-incrementing counter
+	@ exits cleanly, and skipped on non-A9 cores (QEMU).
+#if LOADER_HOLD_SECONDS > 0
+	mrc	p15, 0, r0, c0, c0, 0		@ MIDR
+	ldr	r1, =0xff00fff0
+	and	r0, r0, r1
+	ldr	r1, =0x4100c090			@ ARM Cortex-A9
+	cmp	r0, r1
+	bne	8f
+	ldr	r0, =0x3f103020
+	ldr	r1, [r0, #0x00]			@ start tick
+	ldr	r2, =(LOADER_HOLD_SECONDS * 24000000)
+	ldr	r4, =0x04000000			@ safety iteration cap
+7:	ldr	r3, [r0, #0x00]
+	sub	r3, r3, r1
+	cmp	r3, r2
+	bhs	8f
+	subs	r4, r4, #1
+	bne	7b
+8:
+#endif
 	@ Enter the trampoline immediately: r0 = 0, r1 = ~0, r2 = DTB.
 	mov	r0, #0
 	mvn	r1, #0
