@@ -3,6 +3,9 @@
 
 ## NetBSD bring-up
 
+- [From-scratch build & bring-up guide](docs/from-scratch-netbsd-ipad2.md) —
+  complete end-to-end instructions and hardware pitfalls catalog from a clean
+  NetBSD 10.2 checkout to `ssh root@netbsd.local` over Wi-Fi on an iPad 2
 - [Release notes](RELEASE-NOTES.md)
 - [AIC1 and the A5 timer](docs/netbsd-a5-aic-and-timer.md) — what the interrupt
   controller and clock hardware actually are, and what NetBSD needed for them
