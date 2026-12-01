@@ -42,6 +42,76 @@ s_trigger:
     .asciz "/private/var/tmp/netbsd-boot-trigger"
 """
 
+BOOTD_ASM = r"""
+    .syntax unified
+    .arch armv7-a
+    .arm
+    .section .text.start, "ax"
+    .globl _start
+_start:
+    @ pid = getpid() (SYS_getpid = 20)
+    mov r12, #20
+    svc #0x80
+    mov r6, r0
+
+    @ Raise Jetsam task limit to 64 MB so kloader is not killed at 5 MB
+    @ SYS_memorystatus_control = 440, MEMORYSTATUS_CMD_SET_JETSAM_TASK_LIMIT = 6
+    mov r0, #6
+    mov r1, r6
+    mov r2, #64
+    mov r3, #0
+    mov r4, #0
+    movw r12, #440
+    svc #0x80
+
+    @ Clear Jetsam high-water mark (MEMORYSTATUS_CMD_SET_JETSAM_HIGH_WATER_MARK = 5, -1)
+    mov r0, #5
+    mov r1, r6
+    mvn r2, #0
+    mov r3, #0
+    mov r4, #0
+    movw r12, #440
+    svc #0x80
+
+    @ Remove trigger file: unlink("/private/var/tmp/netbsd-boot-trigger") (SYS_unlink = 10)
+    adr r0, s_trigger
+    mov r12, #10
+    svc #0x80
+
+    @ execve("/bin/sh", {"/bin/sh", "/usr/bin/netbsd", NULL}, {"PATH=...", NULL})
+    adr r0, s_sh
+    adr r1, s_netbsd
+    adr r2, s_path
+    mov r3, #0
+    sub sp, sp, #32
+    str r0, [sp, #0]
+    str r1, [sp, #4]
+    str r3, [sp, #8]
+    str r2, [sp, #16]
+    str r3, [sp, #20]
+    add r1, sp, #0
+    add r2, sp, #16
+    mov r12, #59            @ SYS_execve
+    svc #0x80
+
+    mov r0, #1
+    mov r12, #1             @ SYS_exit
+    svc #0x80
+
+    .balign 4
+s_trigger:
+    .asciz "/private/var/tmp/netbsd-boot-trigger"
+    .balign 4
+s_sh:
+    .asciz "/bin/sh"
+    .balign 4
+s_netbsd:
+    .asciz "/usr/bin/netbsd"
+    .balign 4
+s_path:
+    .asciz "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+"""
+
 LAUNCHD_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -50,9 +120,7 @@ LAUNCHD_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
     <string>org.netbsd.ipad.bootd</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/bin/sh</string>
-        <string>-c</string>
-        <string>rm -f /private/var/tmp/netbsd-boot-trigger &amp;&amp; sleep 1 &amp;&amp; exec /usr/bin/netbsd</string>
+        <string>/usr/local/bin/netbsd-bootd</string>
     </array>
     <key>WatchPaths</key>
     <array>
@@ -62,8 +130,8 @@ LAUNCHD_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
     <true/>
     <key>AbandonProcessGroup</key>
     <true/>
-    <key>ProcessType</key>
-    <string>Interactive</string>
+    <key>EnablePressuredExit</key>
+    <false/>
     <key>StandardErrorPath</key>
     <string>/var/log/netbsd-bootd.err</string>
     <key>RunAtLoad</key>
@@ -157,6 +225,8 @@ ENTITLEMENTS_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
     <true/>
     <key>task_for_pid-allow</key>
     <true/>
+    <key>com.apple.private.memorystatus</key>
+    <true/>
 </dict>
 </plist>
 """
@@ -166,13 +236,13 @@ def pad4(data: bytes) -> bytes:
     return data + b"\x00" * ((4 - len(data) % 4) % 4)
 
 
-def build_macho(elf_section_py: pathlib.Path) -> bytes:
+def build_macho(elf_section_py: pathlib.Path, asm_src: str) -> bytes:
     with tempfile.TemporaryDirectory() as td:
         td_path = pathlib.Path(td)
         src = td_path / "launcher.S"
         obj = td_path / "launcher.o"
         raw = td_path / "code.bin"
-        src.write_text(LAUNCHER_ASM)
+        src.write_text(asm_src)
         subprocess.run(
             ["clang", "--target=armv7-none-eabi", "-march=armv7-a",
              "-mfloat-abi=soft", "-c", str(src), "-o", str(obj)],
@@ -268,8 +338,11 @@ def main() -> int:
     (out / "entitlements.plist").write_text(ENTITLEMENTS_PLIST)
     (out.parent / "org.netbsd.ipad.bootd.plist").write_text(LAUNCHD_PLIST)
     exe = out / "NetBSD"
-    exe.write_bytes(build_macho(repo_tools / "elf-section.py"))
+    exe.write_bytes(build_macho(repo_tools / "elf-section.py", LAUNCHER_ASM))
     exe.chmod(0o755)
+    bootd = out.parent / "netbsd-bootd"
+    bootd.write_bytes(build_macho(repo_tools / "elf-section.py", BOOTD_ASM))
+    bootd.chmod(0o755)
 
     icons = {
         "Icon-76~ipad.png": 76,
