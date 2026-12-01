@@ -100,6 +100,18 @@ a5_stage2:
 	dsb
 	isb
 
+	@ Checkpoint 9 (MAGENTA, rows 576..639): kernel relocated to 0x80000040,
+	@ entering NetBSD right now.
+	movw	r3, #0xc000
+	movt	r3, #0x9f93		@ 0x9f6fc000 + 9 * 0x40000 = 0x9f93c000
+	mov	r4, #0x10000		@ 64 * 1024 pixels
+	movw	r5, #0x00ff
+	movt	r5, #0xffff		@ 0xffff00ff opaque magenta
+5:	str	r5, [r3], #4
+	subs	r4, r4, #1
+	bne	5b
+	dsb
+
 	@ enter the relocated kernel
 	mov	r0, r9
 	mov	r1, r10

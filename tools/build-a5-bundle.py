@@ -143,6 +143,9 @@ def main():
     bundle[:len(loader)] = loader
     bundle[PAYLOAD_OFF:PAYLOAD_OFF + len(payload)] = payload
     bundle += dtb
+    pad = (-len(bundle)) & 0xFFF
+    if pad:
+        bundle += b"\x00" * pad
 
     pathlib.Path(args.out).write_bytes(bundle)
     manifest = {
