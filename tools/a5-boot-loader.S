@@ -43,7 +43,7 @@
 #error "LOADER_HOLD_SECONDS must be smaller than LOADER_WDT_SECONDS"
 #endif
 #ifndef LOADER_DTB
-#define LOADER_DTB 0x81000000
+#define LOADER_DTB 0x82000000
 #endif
 #ifndef LOADER_ENTRY
 #define LOADER_ENTRY 0x80008000

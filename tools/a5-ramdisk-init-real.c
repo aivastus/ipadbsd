@@ -15,6 +15,7 @@
 #include <sys/wait.h>
 #include <sys/ioctl.h>
 #include <sys/ttycom.h>
+#include <fs/ptyfs/ptyfs.h>
 #include <ufs/ufs/ufsmount.h>
 
 #include <fcntl.h>
@@ -28,9 +29,16 @@ static void
 remount_root_rw(void)
 {
 	struct ufs_args args;
+	struct ptyfs_args pargs;
 
 	memset(&args, 0, sizeof(args));
 	(void)mount(MOUNT_FFS, "/", MNT_UPDATE, &args, sizeof(args));
+
+	memset(&pargs, 0, sizeof(pargs));
+	pargs.version = PTYFS_ARGSVERSION;
+	pargs.gid = 4;		/* tty */
+	pargs.mode = 0620;
+	(void)mount(MOUNT_PTYFS, "/dev/pts", 0, &pargs, sizeof(pargs));
 }
 
 static void

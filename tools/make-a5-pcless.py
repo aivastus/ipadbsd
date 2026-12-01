@@ -204,8 +204,8 @@ def verify_bundle(bundle_path: Path, bundle: bytes) -> None:
     if loader["size"] > 0x8000:
         fail(f"loader is {loader['size']} bytes, over the 0x8000 slot")
     expect(payload["offset"], 0x8000, "manifest payload offset")
-    expect(dtb["offset"], 0x81000000 - BUNDLE_BASE, "manifest DTB offset")
-    expect(dtb["addr"], 0x81000000, "manifest DTB address")
+    expect(dtb["offset"], 0x82000000 - BUNDLE_BASE, "manifest DTB offset")
+    expect(dtb["addr"], 0x82000000, "manifest DTB address")
     if dtb["offset"] + dtb["size"] > len(bundle):
         fail("manifest DTB ends past the bundle")
     if bundle[dtb["offset"]:dtb["offset"] + 4] != struct.pack(">I", FDT_MAGIC):

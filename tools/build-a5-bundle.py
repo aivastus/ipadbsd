@@ -26,7 +26,7 @@ import tempfile
 
 LOAD_ADDR = 0x80000000
 PAYLOAD_OFF = 0x8000
-DTB_ADDR = 0x81000000
+DTB_ADDR = 0x82000000
 FDT_MAGIC = b"\xd0\x0d\xfe\xed"
 
 

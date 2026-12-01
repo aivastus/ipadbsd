@@ -29,6 +29,8 @@ config		netbsd root on md0a dumps on md0b
 
 
 file-system FFS
+file-system PTYFS
+pseudo-device pty
 applea5wdog* at fdt?
 sdhc* at fdt?
 sdmmc* at sdmmcbus?

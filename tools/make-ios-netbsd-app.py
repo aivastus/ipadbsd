@@ -21,55 +21,55 @@ LAUNCHER_ASM = r"""
     .section .text.start, "ax"
     .globl _start
 _start:
-    mov r0, #0
-    mov r12, #23            @ SYS_setuid
+    @ Touch /private/var/tmp/netbsd-boot-trigger so launchd's WatchPaths
+    @ daemon (org.netbsd.ipad.bootd) runs /usr/bin/netbsd as root outside
+    @ SpringBoard's app sandbox and launch watchdog.
+    adr r0, s_trigger
+    movw r1, #0x0201        @ O_WRONLY (0x1) | O_CREAT (0x200)
+    movw r2, #0x01b6        @ 0666
+    mov r12, #5             @ SYS_open
     svc #0x80
-    mov r0, #0
-    mov r12, #181           @ SYS_setgid
+    bcs .Ldone
+    mov r12, #6             @ SYS_close
     svc #0x80
-
-    @ Darwin ARM32 fork(): returns r1 == 0 in parent, r1 == 1 in child.
-    mov r12, #2             @ SYS_fork
-    svc #0x80
-    bcs .Lfail
-    cmp r1, #0
-    beq .Lparent
-
-    @ Child: detach from SpringBoard's process group/session so kloader
-    @ stays resident in memory until sleep/wake finishes.
-    mov r12, #147           @ SYS_setsid
-    svc #0x80
-
-    adr r0, s_netbsd
-    mov r3, #0
-    sub sp, sp, #32
-    str r0, [sp, #0]        @ argv[0] = "/usr/bin/netbsd"
-    str r3, [sp, #4]        @ argv[1] = NULL
-    adr r4, s_path
-    str r4, [sp, #16]       @ envp[0] = "PATH=..."
-    str r3, [sp, #20]       @ envp[1] = NULL
-
-    mov r1, sp              @ argv
-    add r2, sp, #16         @ envp
-    mov r12, #59            @ SYS_execve
-    svc #0x80
-
-.Lfail:
-    mov r0, #1
-    mov r12, #1             @ SYS_exit
-    svc #0x80
-
-.Lparent:
+.Ldone:
     mov r0, #0
     mov r12, #1             @ SYS_exit
     svc #0x80
 
     .balign 4
-s_netbsd:
-    .asciz "/usr/bin/netbsd"
-    .balign 4
-s_path:
-    .asciz "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+s_trigger:
+    .asciz "/private/var/tmp/netbsd-boot-trigger"
+"""
+
+LAUNCHD_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>org.netbsd.ipad.bootd</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/sh</string>
+        <string>-c</string>
+        <string>rm -f /private/var/tmp/netbsd-boot-trigger &amp;&amp; sleep 1 &amp;&amp; exec /usr/bin/netbsd</string>
+    </array>
+    <key>WatchPaths</key>
+    <array>
+        <string>/private/var/tmp/netbsd-boot-trigger</string>
+    </array>
+    <key>SessionCreate</key>
+    <true/>
+    <key>AbandonProcessGroup</key>
+    <true/>
+    <key>ProcessType</key>
+    <string>Interactive</string>
+    <key>StandardErrorPath</key>
+    <string>/var/log/netbsd-bootd.err</string>
+    <key>RunAtLoad</key>
+    <false/>
+</dict>
+</plist>
 """
 
 INFO_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
@@ -138,6 +138,25 @@ INFO_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
             <string>{768, 1024}</string>
         </dict>
     </array>
+</dict>
+</plist>
+"""
+
+
+ENTITLEMENTS_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>platform-application</key>
+    <true/>
+    <key>com.apple.private.security.no-container</key>
+    <true/>
+    <key>com.apple.private.security.container-required</key>
+    <false/>
+    <key>get-task-allow</key>
+    <true/>
+    <key>task_for_pid-allow</key>
+    <true/>
 </dict>
 </plist>
 """
@@ -212,8 +231,9 @@ def build_macho(elf_section_py: pathlib.Path) -> bytes:
     return bytes(out)
 
 
-def render_centered(logo: Image.Image, w: int, h: int, pad_frac: float) -> Image.Image:
-    canvas = Image.new("RGB", (w, h), (0, 0, 0))
+def render_centered(logo: Image.Image, w: int, h: int, pad_frac: float,
+                    bg_rgb: tuple[int, int, int]) -> Image.Image:
+    canvas = Image.new("RGB", (w, h), bg_rgb)
     max_w = max(1, round(w * (1.0 - 2.0 * pad_frac)))
     max_h = max(1, round(h * (1.0 - 2.0 * pad_frac)))
     scale = min(max_w / logo.width, max_h / logo.height)
@@ -227,19 +247,26 @@ def render_centered(logo: Image.Image, w: int, h: int, pad_frac: float) -> Image
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--logo", required=True, help="Source NetBSD logo PNG")
+    ap.add_argument("--bg", default="ffffff",
+                    help="Hex RGB background color (default: ffffff for iOS 9 light theme)")
     ap.add_argument("--out", default="build/ios/NetBSD.app",
                     help="Output .app directory (default: build/ios/NetBSD.app)")
     args = ap.parse_args()
+
+    bg_val = int(args.bg.removeprefix("0x").removeprefix("#"), 16)
+    bg_rgb = ((bg_val >> 16) & 0xFF, (bg_val >> 8) & 0xFF, bg_val & 0xFF)
 
     repo_tools = pathlib.Path(__file__).resolve().parent
     out = pathlib.Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
 
     im = Image.open(args.logo).convert("RGBA")
-    bg = Image.new("RGBA", im.size, (0, 0, 0, 255))
+    bg = Image.new("RGBA", im.size, (*bg_rgb, 255))
     logo = Image.alpha_composite(bg, im).convert("RGB")
 
     (out / "Info.plist").write_text(INFO_PLIST)
+    (out / "entitlements.plist").write_text(ENTITLEMENTS_PLIST)
+    (out.parent / "org.netbsd.ipad.bootd.plist").write_text(LAUNCHD_PLIST)
     exe = out / "NetBSD"
     exe.write_bytes(build_macho(repo_tools / "elf-section.py"))
     exe.chmod(0o755)
@@ -254,10 +281,10 @@ def main() -> int:
         "Icon-Small-40.png": 40,
     }
     for name, sz in icons.items():
-        render_centered(logo, sz, sz, 0.10).save(out / name)
+        render_centered(logo, sz, sz, 0.10, bg_rgb).save(out / name)
 
-    render_centered(logo, 768, 1024, 0.18).save(out / "Default-Portrait.png")
-    render_centered(logo, 1024, 768, 0.22).save(out / "Default-Landscape.png")
+    render_centered(logo, 768, 1024, 0.18, bg_rgb).save(out / "Default-Portrait.png")
+    render_centered(logo, 1024, 768, 0.22, bg_rgb).save(out / "Default-Landscape.png")
 
     print(f"Built {out} ({len(list(out.iterdir()))} files)")
     return 0

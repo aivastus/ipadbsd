@@ -74,7 +74,7 @@ a5_emu_start:
 	@ Hand-off registers the loader promises.
 	mov	r0, #0
 	mvn	r1, #0
-	ldr	r2, =0x81000000			@ DTB
+	ldr	r2, =0x82000000			@ DTB
 	ldr	r3, =ENTRY_ADDR
 	bx	r3
 
