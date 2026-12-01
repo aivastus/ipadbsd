@@ -319,7 +319,8 @@ def build_macho(elf_section_py: pathlib.Path, asm_src: str) -> bytes:
 
 def render_centered(logo: Image.Image, w: int, h: int, pad_frac: float,
                     bg_rgb: tuple[int, int, int],
-                    subtitle: str | None = None) -> Image.Image:
+                    subtitle: str | None = None,
+                    fg_rgb: tuple[int, int, int] = (204, 204, 204)) -> Image.Image:
     canvas = Image.new("RGB", (w, h), bg_rgb)
     max_w = max(1, round(w * (1.0 - 2.0 * pad_frac)))
     max_h = max(1, round(h * (1.0 - 2.0 * pad_frac)))
@@ -338,7 +339,7 @@ def render_centered(logo: Image.Image, w: int, h: int, pad_frac: float,
             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         ):
             try:
-                font = ImageFont.truetype(fp, 24)
+                font = ImageFont.truetype(fp, 28)
                 break
             except OSError:
                 continue
@@ -347,7 +348,7 @@ def render_centered(logo: Image.Image, w: int, h: int, pad_frac: float,
         bbox = draw.textbbox((0, 0), subtitle, font=font)
         tw = bbox[2] - bbox[0]
         ty = min(h - 64, max(0, ly) + nh + 36)
-        draw.text(((w - tw) // 2, ty), subtitle, fill=(80, 80, 80), font=font)
+        draw.text(((w - tw) // 2, ty), subtitle, fill=fg_rgb, font=font)
     return canvas
 
 
@@ -393,9 +394,17 @@ def main() -> int:
     for name, sz in icons.items():
         render_centered(logo, sz, sz, 0.10, bg_rgb).save(out / name)
 
-    sub = "Booting NetBSD... (press Home once if screen stays dark)"
-    render_centered(logo, 768, 1024, 0.18, bg_rgb, sub).save(out / "Default-Portrait.png")
-    render_centered(logo, 1024, 768, 0.22, bg_rgb, sub).save(out / "Default-Landscape.png")
+    splash_bg = (0, 0, 0)
+    splash_logo = Image.alpha_composite(
+        Image.new("RGBA", im.size, (*splash_bg, 255)), im
+    ).convert("RGB")
+    sub = "Press Home to boot NetBSD"
+    render_centered(splash_logo, 768, 1024, 0.22, splash_bg, sub).save(
+        out / "Default-Portrait.png"
+    )
+    render_centered(splash_logo, 1024, 768, 0.25, splash_bg, sub).save(
+        out / "Default-Landscape.png"
+    )
 
     print(f"Built {out} ({len(list(out.iterdir()))} files)")
     return 0
