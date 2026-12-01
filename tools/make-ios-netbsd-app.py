@@ -12,7 +12,7 @@ import pathlib
 import struct
 import subprocess
 import tempfile
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
 LAUNCHER_ASM = r"""
     .syntax unified
@@ -32,6 +32,22 @@ _start:
     bcs .Ldone
     mov r12, #6             @ SYS_close
     svc #0x80
+    @ Hold the iOS launch splash screen (NetBSD logo) visible for 15 s while
+    @ org.netbsd.ipad.bootd -> kloader -> iBEC.upgrade takes over.
+    @ select(0, NULL, NULL, NULL, {15, 0}) (SYS_select = 93)
+    sub sp, sp, #16
+    mov r0, #15
+    mov r1, #0
+    str r0, [sp, #0]
+    str r1, [sp, #4]
+    mov r0, #0
+    mov r1, #0
+    mov r2, #0
+    mov r3, #0
+    mov r4, sp
+    mov r12, #93
+    svc #0x80
+    add sp, sp, #16
 .Ldone:
     mov r0, #0
     mov r12, #1             @ SYS_exit
@@ -302,7 +318,8 @@ def build_macho(elf_section_py: pathlib.Path, asm_src: str) -> bytes:
 
 
 def render_centered(logo: Image.Image, w: int, h: int, pad_frac: float,
-                    bg_rgb: tuple[int, int, int]) -> Image.Image:
+                    bg_rgb: tuple[int, int, int],
+                    subtitle: str | None = None) -> Image.Image:
     canvas = Image.new("RGB", (w, h), bg_rgb)
     max_w = max(1, round(w * (1.0 - 2.0 * pad_frac)))
     max_h = max(1, round(h * (1.0 - 2.0 * pad_frac)))
@@ -310,7 +327,27 @@ def render_centered(logo: Image.Image, w: int, h: int, pad_frac: float,
     nw = max(1, round(logo.width * scale))
     nh = max(1, round(logo.height * scale))
     resized = logo.resize((nw, nh), Image.Resampling.LANCZOS)
-    canvas.paste(resized, ((w - nw) // 2, (h - nh) // 2))
+    ly = (h - nh) // 2 - (36 if subtitle else 0)
+    canvas.paste(resized, ((w - nw) // 2, max(0, ly)))
+    if subtitle:
+        draw = ImageDraw.Draw(canvas)
+        font = None
+        for fp in (
+            "/System/Library/Fonts/Helvetica.ttc",
+            "/System/Library/Fonts/SFNS.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ):
+            try:
+                font = ImageFont.truetype(fp, 24)
+                break
+            except OSError:
+                continue
+        if font is None:
+            font = ImageFont.load_default()
+        bbox = draw.textbbox((0, 0), subtitle, font=font)
+        tw = bbox[2] - bbox[0]
+        ty = min(h - 64, max(0, ly) + nh + 36)
+        draw.text(((w - tw) // 2, ty), subtitle, fill=(80, 80, 80), font=font)
     return canvas
 
 
@@ -356,8 +393,9 @@ def main() -> int:
     for name, sz in icons.items():
         render_centered(logo, sz, sz, 0.10, bg_rgb).save(out / name)
 
-    render_centered(logo, 768, 1024, 0.18, bg_rgb).save(out / "Default-Portrait.png")
-    render_centered(logo, 1024, 768, 0.22, bg_rgb).save(out / "Default-Landscape.png")
+    sub = "Booting NetBSD... (press Home once if screen stays dark)"
+    render_centered(logo, 768, 1024, 0.18, bg_rgb, sub).save(out / "Default-Portrait.png")
+    render_centered(logo, 1024, 768, 0.22, bg_rgb, sub).save(out / "Default-Landscape.png")
 
     print(f"Built {out} ({len(list(out.iterdir()))} files)")
     return 0

@@ -394,6 +394,9 @@ cat > "$R/etc/rc" <<'EOS'
 trap '' HUP
 export PATH=/sbin:/bin:/usr/sbin:/usr/bin
 hostname netbsd
+if [ ! -x /etc/wdogtest ]; then
+	wdogctl -d >/dev/null 2>&1 || true
+fi
 ifconfig lo0 127.0.0.1 up 2>/dev/null || true
 if ifconfig ue0 >/dev/null 2>&1; then
 	ifconfig ue0 10.55.0.2/24 up
