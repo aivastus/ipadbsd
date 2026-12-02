@@ -4,7 +4,7 @@
 Tapping the NetBSD icon on the iPad 2 Home Screen runs a tiny standalone
 ARMv7 PIE Mach-O launcher (installed setuid-root with ldid -S) that
 elevates to uid/gid 0, forks a session-detached child (so SpringBoard's
-app-launch watchdog cannot kill kloader), and execs /usr/bin/netbsd.
+app-launch watchdog cannot kill the boot chain), and execs /usr/bin/netbsd.
 """
 
 import argparse
@@ -34,7 +34,7 @@ _start:
     mov r12, #6             @ SYS_close
     svc #0x80
     @ Hold the iOS launch splash screen (NetBSD logo) visible for 45 s while
-    @ org.netbsd.ipad.bootd -> ios-netbsd-direct -> kloader takes over.
+    @ org.netbsd.ipad.bootd -> ios-netbsd-direct takes over.
     @ select(0, NULL, NULL, NULL, {45, 0}) (SYS_select = 93)
     sub sp, sp, #16
     mov r0, #45
@@ -71,7 +71,7 @@ _start:
     svc #0x80
     mov r6, r0
 
-    @ Raise Jetsam task limit to 64 MB so kloader is not killed at 5 MB
+    @ Raise Jetsam task limit to 64 MB so the launcher is not killed at 5 MB
     @ SYS_memorystatus_control = 440, MEMORYSTATUS_CMD_SET_JETSAM_TASK_LIMIT = 6
     mov r0, #6
     mov r1, r6
@@ -241,6 +241,8 @@ ENTITLEMENTS_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
     <key>get-task-allow</key>
     <true/>
     <key>task_for_pid-allow</key>
+    <true/>
+    <key>run-unsigned-code</key>
     <true/>
     <key>com.apple.private.memorystatus</key>
     <true/>

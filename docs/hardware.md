@@ -140,6 +140,9 @@ kernels are chainloaded rather than permanently flashed over the BootROM.
    - Note: `kloader` triggers execution through iOS sleep/wake
      (`IOPMSleepSystem`), so on standalone boot the screen goes dark and wakes
      into `iBEC` on a Home button press or scheduled/natural wake.
+   - The NetBSD direct-boot path does not use `kloader`: `ios-netbsd-direct`
+     performs the same S2R handoff natively (see
+     [`netbsd-a5-direct-boot-and-display.md`](netbsd-a5-direct-boot-and-display.md)).
 3. **Optional Untethered Downgrade (`iPad2,2` supports both):**
    - Using **Legacy iOS Kit** via `kDFU` (no SHSH blobs required), `iPad2,2` can
      be downgraded untethered to **iOS 8.4.1** (signed OTA) or **iOS 6.1.3**

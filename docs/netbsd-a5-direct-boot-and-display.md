@@ -22,17 +22,26 @@ the display and NetBSD logo inside a 35 KB bare-metal XZ stub so every line of
    `/private/var/tmp/netbsd-boot-trigger`, raises its Jetsam limit to 64 MiB
    (`SYS_memorystatus_control = 440`), removes the trigger file, and execs
    `/bin/sh /usr/bin/netbsd`.
-3. **Direct launcher (`/usr/local/netbsd/ios-netbsd-direct`)**:
+3. **Native launcher (`/usr/local/netbsd/ios-netbsd-direct`)** — the whole
+   iOS-side boot chain in one signed binary, with no `kloader`:
    - Reads `a5-xz-stub.bin` (35 KB) and `netbsd-a5-bundle.bin.xz` (~4.89 MiB).
    - Splits the XZ stream into 4080-byte chunks inside `mlock()`'d 4 KB pages
-     tagged with `{SG_MAGIC0, SG_MAGIC1, page_idx, session_id}`.
-   - Patches `a5_xz_hdr` at `+0x20` in the stub and writes `/tmp/a5-xz-stage.bin`.
-   - Schedules a `+12.0 s` fallback RTC auto-wake (`IOPMSchedulePowerEvent` /
-     `WakeRelativeToSleep`) and registers for
-     `com.apple.powermanagement.systempowerstate` to arm a tighter `+6.0 s`
-     RTC wake right as iOS begins entering Suspend-to-RAM (S2R).
-   - Invokes the external S2R handoff binary (`/usr/local/cascadia/kloader`)
-     while keeping the `mlock()`'d page pool wired in RAM until S2R wake.
+     tagged with `{SG_MAGIC0, SG_MAGIC1, page_idx, session_id}` and patches
+     `a5_xz_hdr` at `+0x20` in the stub in memory (no staged file).
+   - Takes the kernel task with `task_for_pid(0)`, finds the kernel Mach-O at
+     the 1 GB physmap region, copies 13 MiB of kernel text, and locates
+     `larm_init_tramp` (`LDR LR, [PC, LR]; B .; CPSID IF`, or the
+     `LDR LR, [PC, #imm]` form).
+   - Writes the stub to physical `0x9f000000` (kernel VA
+     `kernel_base - 0x80000000 + 0x9f000000`) and patches the trampoline with
+     `{LDR PC, [PC, #-4], 0x9f000000}`. Both writes are read back and
+     verified, and the original trampoline bytes are restored if anything
+     fails, so a failed run leaves iOS able to sleep normally.
+   - Schedules a `+8.0 s` `WakeRelativeToSleep` RTC auto-wake, re-arms `+6.0 s`
+     from `com.apple.powermanagement.systempowerstate` as iOS enters
+     Suspend-to-RAM (S2R), then sleeps. The next wake enters the stub instead
+     of returning to iOS.
+
 4. **Bare-metal XZ stub (`tools/a5-xz-stub.S` + `tools/a5-xz-main.c`)** at
    physical `0x9f000000`:
    - Parks secondary CPU cores (`MPIDR & 0xff != 0`), cleans/disables caches,
@@ -63,6 +72,18 @@ the display and NetBSD logo inside a 35 KB bare-metal XZ stub so every line of
    - `appleclcd0` (`tools/apple_clcd.c`) detects `layer 0 base 0x9f6fc000
      (ctrl 0x1)` already active, preserves it without flicker, reports the
      live scanline, and exposes `machdep.backlight.level` (`0..2047`).
+
+### Native S2R handoff
+
+`ios-netbsd-direct` contains the handoff kloader used to provide, restricted
+to `S5L8940X` (`iPad2,1`/`iPad2,2`) because the stub is linked at
+`0x9f000000` and assumes A5 DRAM at `0x80000000`. It needs the
+`task_for_pid-allow` and `run-unsigned-code` entitlements on the signed
+binary. Unlike kloader it writes the payload and hooks the resume path
+*before* sleeping, so nothing depends on a write finishing inside the sleep
+notification window; the stub is rewritten once more from the sleep
+notification, and if `IOPMSleepSystem` fails ten times the trampoline is
+restored and the tool exits non-zero.
 
 ---
 
@@ -267,7 +288,9 @@ xcrun clang -arch armv7 -mno-thumb -isysroot build/ios/sdk/iPhoneOS9.3.sdk \
 On the iPad 2 (iOS 9.3.5), install:
 - `/Applications/NetBSD.app` (signed with `ldid -S/Applications/NetBSD.app/entitlements.plist`)
 - `/usr/local/bin/netbsd-bootd` and `/Library/LaunchDaemons/org.netbsd.ipad.bootd.plist`
-- `/usr/local/netbsd/ios-netbsd-direct` (signed with `ldid`), `/usr/local/netbsd/a5-xz-stub.bin`, and `/usr/local/netbsd/netbsd-a5-bundle.bin.xz`
+- `/usr/local/netbsd/ios-netbsd-direct` (signed with `ldid` and an
+  entitlements plist carrying `task_for_pid-allow` and `run-unsigned-code`),
+  `/usr/local/netbsd/a5-xz-stub.bin`, and `/usr/local/netbsd/netbsd-a5-bundle.bin.xz`
 - `/usr/bin/netbsd` pointing to `exec /usr/local/netbsd/ios-netbsd-direct /usr/local/netbsd/a5-xz-stub.bin /usr/local/netbsd/netbsd-a5-bundle.bin.xz`
 
 ---

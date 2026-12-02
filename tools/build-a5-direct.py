@@ -3,8 +3,8 @@
 
 Compresses netbsd-a5-bundle.bin with `xz -9e --check=crc32 --arm
 --lzma2=preset=9e,dict=32MiB`, links the bare-metal xz-embedded stub at
-0x9f000000, appends the compressed stream, and checks that the result fits
-inside kloader's 7 MiB 0x9f000000..0x9f6fc000 window.
+0x9f000000, appends the compressed stream, and checks that the result fits inside the
+7 MiB 0x9f000000..0x9f6fc000 iBootIm carveout window below the framebuffer.
 """
 
 import argparse
