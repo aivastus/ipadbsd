@@ -13,7 +13,7 @@ import struct
 import subprocess
 import tempfile
 
-MAX_DIRECT_SIZE = 0x006fc000  # 0x9f000000..0x9f6fc000 (below framebuffer)
+MAX_DIRECT_SIZE = 0x006FC000  # 0x9f000000..0x9f6fc000 (below framebuffer)
 DEST_ADDR = 0x80000000
 
 
@@ -32,7 +32,9 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as td:
         td_path = pathlib.Path(td)
         xz_path = td_path / "bundle.xz"
-        print(f"compressing {bundle_path} ({raw_size} bytes) with xz -{args.preset} --arm ...")
+        print(
+            f"compressing {bundle_path} ({raw_size} bytes) with xz -{args.preset} --arm ..."
+        )
         with bundle_path.open("rb") as fin, xz_path.open("wb") as fout:
             subprocess.run(
                 [
@@ -99,19 +101,25 @@ def main() -> int:
     xz_out = out_path.parent / "netbsd-a5-bundle.bin.xz"
     stub_sg = bytearray(stub)
     # a5_xz_hdr sits at +0x20 (after 8-entry ARM exception vector table)
-    struct.pack_into("<IIIIII", stub_sg, 0x20, len(xz_data), raw_size, DEST_ADDR, len(stub), 0, 0)
+    struct.pack_into(
+        "<IIIIII", stub_sg, 0x20, len(xz_data), raw_size, DEST_ADDR, len(stub), 0, 0
+    )
     stub_out.write_bytes(bytes(stub_sg))
     xz_out.write_bytes(xz_data)
 
     # Patch a5_xz_hdr at +0x20 for QEMU inline verification image
     total_size = len(stub) + len(xz_data)
-    struct.pack_into("<IIIIII", stub, 0x20, len(xz_data), raw_size, DEST_ADDR, total_size, 0, 0)
+    struct.pack_into(
+        "<IIIIII", stub, 0x20, len(xz_data), raw_size, DEST_ADDR, total_size, 0, 0
+    )
 
     final = bytes(stub) + xz_data
     out_path.write_bytes(final)
 
     print(f"stub     {len(stub)} bytes at 0x9f000000")
-    print(f"xz       {len(xz_data)} bytes ({len(xz_data) / 1048576:.2f} MiB, ratio {100.0 * len(xz_data) / raw_size:.1f}%)")
+    print(
+        f"xz       {len(xz_data)} bytes ({len(xz_data) / 1048576:.2f} MiB, ratio {100.0 * len(xz_data) / raw_size:.1f}%)"
+    )
     print(f"direct   {out_path} ({len(final)} bytes, {len(final) / 1048576:.2f} MiB)")
     if len(final) > MAX_DIRECT_SIZE:
         raise SystemExit(

@@ -13,6 +13,7 @@ import re
 import struct
 import subprocess
 import tempfile
+
 from PIL import Image, ImageDraw, ImageFont
 
 LAUNCHER_ASM = r"""
@@ -263,8 +264,16 @@ def build_macho(elf_section_py: pathlib.Path, asm_src: str) -> bytes:
         raw = td_path / "code.bin"
         src.write_text(asm_src)
         subprocess.run(
-            ["clang", "--target=armv7-none-eabi", "-march=armv7-a",
-             "-mfloat-abi=soft", "-c", str(src), "-o", str(obj)],
+            [
+                "clang",
+                "--target=armv7-none-eabi",
+                "-march=armv7-a",
+                "-mfloat-abi=soft",
+                "-c",
+                str(src),
+                "-o",
+                str(obj),
+            ],
             check=True,
         )
         subprocess.run(
@@ -283,18 +292,45 @@ def build_macho(elf_section_py: pathlib.Path, asm_src: str) -> bytes:
     )
     lc_text = struct.pack(
         "<II16sIIIIIIII",
-        1, 56 + 68, b"__TEXT", text_vmaddr, text_vmsize, 0, text_vmsize,
-        5, 5, 1, 0,
+        1,
+        56 + 68,
+        b"__TEXT",
+        text_vmaddr,
+        text_vmsize,
+        0,
+        text_vmsize,
+        5,
+        5,
+        1,
+        0,
     )
     sec_text = struct.pack(
         "<16s16sIIIIIIIII",
-        b"__text", b"__TEXT", text_vmaddr + code_off, len(code), code_off,
-        2, 0, 0, 0x80000400, 0, 0,
+        b"__text",
+        b"__TEXT",
+        text_vmaddr + code_off,
+        len(code),
+        code_off,
+        2,
+        0,
+        0,
+        0x80000400,
+        0,
+        0,
     )
     lc_linkedit = struct.pack(
         "<II16sIIIIIIII",
-        1, 56, b"__LINKEDIT", text_vmaddr + text_vmsize, 0x4000, linkedit_off,
-        0, 1, 1, 0, 0,
+        1,
+        56,
+        b"__LINKEDIT",
+        text_vmaddr + text_vmsize,
+        0x4000,
+        linkedit_off,
+        0,
+        1,
+        1,
+        0,
+        0,
     )
     dyld_name = pad4(b"/usr/lib/dyld\x00")
     lc_dylinker = struct.pack("<III", 0xE, 12 + len(dyld_name), 12) + dyld_name
@@ -309,14 +345,22 @@ def build_macho(elf_section_py: pathlib.Path, asm_src: str) -> bytes:
     lc_dysymtab = struct.pack("<20I", 0xB, 80, *([0] * 18))
 
     cmds = (
-        lc_pagezero + lc_text + sec_text + lc_linkedit +
-        lc_dylinker + lc_dylib + lc_main + lc_ver + lc_symtab + lc_dysymtab
+        lc_pagezero
+        + lc_text
+        + sec_text
+        + lc_linkedit
+        + lc_dylinker
+        + lc_dylib
+        + lc_main
+        + lc_ver
+        + lc_symtab
+        + lc_dysymtab
     )
     hdr = struct.pack("<IIIIIII", 0xFEEDFACE, 12, 9, 2, 9, len(cmds), 0x00200085)
     out = bytearray(0x4000)
-    out[0:len(hdr)] = hdr
-    out[len(hdr):len(hdr) + len(cmds)] = cmds
-    out[code_off:code_off + len(code)] = code
+    out[0 : len(hdr)] = hdr
+    out[len(hdr) : len(hdr) + len(cmds)] = cmds
+    out[code_off : code_off + len(code)] = code
     return bytes(out)
 
 
@@ -327,7 +371,9 @@ def decode_logo_inc(inc_path: pathlib.Path) -> Image.Image:
     raw_h = int(re.search(r"LOGO_RAW_H\s+(\d+)", txt).group(1))
     bg_hex = int(re.search(r"LOGO_BG_COLOR\s+(0x[0-9a-fA-F]+)", txt).group(1), 16)
     pal = [int(x, 16) for x in re.findall(r"\.word\s+(0x[0-9a-fA-F]+)", txt)]
-    rle = [int(x, 16) for x in re.findall(r"0x[0-9a-fA-F]{2}", txt.split("logo_rle:")[1])]
+    rle = [
+        int(x, 16) for x in re.findall(r"0x[0-9a-fA-F]{2}", txt.split("logo_rle:")[1])
+    ]
     pix: list[int] = []
     i = 0
     while i < len(rle):
@@ -353,11 +399,16 @@ def decode_logo_inc(inc_path: pathlib.Path) -> Image.Image:
     return im
 
 
-def render_centered(logo: Image.Image, w: int, h: int, pad_frac: float,
-                    bg_rgb: tuple[int, int, int],
-                    subtitle: str | None = None,
-                    fg_rgb: tuple[int, int, int] = (204, 204, 204),
-                    allow_upscale: bool = True) -> Image.Image:
+def render_centered(
+    logo: Image.Image,
+    w: int,
+    h: int,
+    pad_frac: float,
+    bg_rgb: tuple[int, int, int],
+    subtitle: str | None = None,
+    fg_rgb: tuple[int, int, int] = (204, 204, 204),
+    allow_upscale: bool = True,
+) -> Image.Image:
     canvas = Image.new("RGB", (w, h), bg_rgb)
     max_w = max(1, round(w * (1.0 - 2.0 * pad_frac)))
     max_h = max(1, round(h * (1.0 - 2.0 * pad_frac)))
@@ -366,8 +417,10 @@ def render_centered(logo: Image.Image, w: int, h: int, pad_frac: float,
         scale = min(1.0, scale)
     nw = max(1, round(logo.width * scale))
     nh = max(1, round(logo.height * scale))
-    resized = logo if (nw == logo.width and nh == logo.height) else logo.resize(
-        (nw, nh), Image.Resampling.LANCZOS
+    resized = (
+        logo
+        if (nw == logo.width and nh == logo.height)
+        else logo.resize((nw, nh), Image.Resampling.LANCZOS)
     )
     ly = (h - nh) // 2 - (36 if subtitle else 0)
     canvas.paste(resized, ((w - nw) // 2, max(0, ly)))
@@ -396,12 +449,21 @@ def render_centered(logo: Image.Image, w: int, h: int, pad_frac: float,
 def main() -> int:
     repo_tools = pathlib.Path(__file__).resolve().parent
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--logo", default=str(repo_tools / "a5-boot-logo.inc"),
-                    help="Source NetBSD logo PNG or a5-boot-logo.inc (default: tools/a5-boot-logo.inc)")
-    ap.add_argument("--bg", default="ffffff",
-                    help="Hex RGB background color (default: ffffff for iOS 9 light theme)")
-    ap.add_argument("--out", default="build/ios/NetBSD.app",
-                    help="Output .app directory (default: build/ios/NetBSD.app)")
+    ap.add_argument(
+        "--logo",
+        default=str(repo_tools / "a5-boot-logo.inc"),
+        help="Source NetBSD logo PNG or a5-boot-logo.inc (default: tools/a5-boot-logo.inc)",
+    )
+    ap.add_argument(
+        "--bg",
+        default="ffffff",
+        help="Hex RGB background color (default: ffffff for iOS 9 light theme)",
+    )
+    ap.add_argument(
+        "--out",
+        default="build/ios/NetBSD.app",
+        help="Output .app directory (default: build/ios/NetBSD.app)",
+    )
     args = ap.parse_args()
 
     bg_val = int(args.bg.removeprefix("0x").removeprefix("#"), 16)

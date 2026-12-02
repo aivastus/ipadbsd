@@ -59,7 +59,7 @@ def check_no_relocations(obj):
         }
 
     strings = header(shstrndx)
-    names = data[strings["offset"]:strings["offset"] + strings["size"]]
+    names = data[strings["offset"] : strings["offset"] + strings["size"]]
 
     def section_name(offset):
         end = names.find(b"\0", offset)
@@ -80,41 +80,63 @@ def assemble_loader(source, workdir, dtb_addr, wdt_seconds, uart_base):
     binary = workdir / "loader.bin"
     elf_section = pathlib.Path(__file__).with_name("elf-section.py")
     subprocess.run(
-        ["clang", "--target=armv7-none-eabi", "-march=armv7-a",
-         "-mfloat-abi=soft",
-         f"-DLOADER_WDT_SECONDS={wdt_seconds}",
-         f"-DLOADER_DTB={dtb_addr:#x}",
-         f"-DUART_BASE={uart_base:#x}",
-         "-c", str(source), "-o", str(obj)],
-        check=True)
+        [
+            "clang",
+            "--target=armv7-none-eabi",
+            "-march=armv7-a",
+            "-mfloat-abi=soft",
+            f"-DLOADER_WDT_SECONDS={wdt_seconds}",
+            f"-DLOADER_DTB={dtb_addr:#x}",
+            f"-DUART_BASE={uart_base:#x}",
+            "-c",
+            str(source),
+            "-o",
+            str(obj),
+        ],
+        check=True,
+    )
     check_no_relocations(obj)
     subprocess.run(
         [sys.executable, str(elf_section), ".text.start", str(obj), str(binary)],
-        check=True)
+        check=True,
+    )
     return binary.read_bytes()
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--payload", required=True,
-                        help="composite payload from make-a5-payload.py")
+    parser.add_argument(
+        "--payload", required=True, help="composite payload from make-a5-payload.py"
+    )
     parser.add_argument("--dtb", required=True, help="board DTB")
     parser.add_argument("--out", required=True, help="bundle to write")
-    parser.add_argument("--loader", default=None,
-                        help="prebuilt loader (default: assemble a5-boot-loader.S)")
-    parser.add_argument("--dtb-addr", type=lambda s: int(s, 0), default=DTB_ADDR,
-                        help="address of the DTB inside the bundle")
-    parser.add_argument("--wdt-seconds", type=int, default=120,
-                        help="watchdog timeout the loader arms")
-    parser.add_argument("--uart-base", type=lambda s: int(s, 0), default=0x32500000,
-                        help="UART the loader prints its banner on")
+    parser.add_argument(
+        "--loader",
+        default=None,
+        help="prebuilt loader (default: assemble a5-boot-loader.S)",
+    )
+    parser.add_argument(
+        "--dtb-addr",
+        type=lambda s: int(s, 0),
+        default=DTB_ADDR,
+        help="address of the DTB inside the bundle",
+    )
+    parser.add_argument(
+        "--wdt-seconds", type=int, default=120, help="watchdog timeout the loader arms"
+    )
+    parser.add_argument(
+        "--uart-base",
+        type=lambda s: int(s, 0),
+        default=0x32500000,
+        help="UART the loader prints its banner on",
+    )
     args = parser.parse_args()
 
     payload = pathlib.Path(args.payload).read_bytes()
     dtb = pathlib.Path(args.dtb).read_bytes()
     # The composite payload starts with the trampoline's code, so the
     # parameter block is the reliable marker.
-    if payload[0xfe0:0xfe4] != b"A5TR":
+    if payload[0xFE0:0xFE4] != b"A5TR":
         die("payload has no A5TR parameter block; wrong file?")
     if dtb[:4] != FDT_MAGIC:
         die("DTB does not start with the FDT magic")
@@ -130,7 +152,11 @@ def main():
         else:
             loader = assemble_loader(
                 pathlib.Path(__file__).with_name("a5-boot-loader.S"),
-                workdir, args.dtb_addr, args.wdt_seconds, args.uart_base)
+                workdir,
+                args.dtb_addr,
+                args.wdt_seconds,
+                args.uart_base,
+            )
 
     if len(loader) > PAYLOAD_OFF:
         die(f"loader is {len(loader)} bytes, does not fit in {PAYLOAD_OFF:#x}")
@@ -140,8 +166,8 @@ def main():
         die(f"payload ends at {payload_end:#x}, past the DTB at {args.dtb_addr:#x}")
 
     bundle = bytearray(args.dtb_addr - LOAD_ADDR)
-    bundle[:len(loader)] = loader
-    bundle[PAYLOAD_OFF:PAYLOAD_OFF + len(payload)] = payload
+    bundle[: len(loader)] = loader
+    bundle[PAYLOAD_OFF : PAYLOAD_OFF + len(payload)] = payload
     bundle += dtb
     pad = (-len(bundle)) & 0xFFF
     if pad:
@@ -183,8 +209,9 @@ def main():
     pathlib.Path(args.out + ".json").write_text(json.dumps(manifest, indent=2) + "\n")
 
     print(f"bundle  {len(bundle)} bytes at {LOAD_ADDR:#x}")
-    print(f"loader  {len(loader)} bytes at {LOAD_ADDR:#x} "
-          f"(watchdog {args.wdt_seconds} s)")
+    print(
+        f"loader  {len(loader)} bytes at {LOAD_ADDR:#x} (watchdog {args.wdt_seconds} s)"
+    )
     print(f"payload {len(payload)} bytes at {LOAD_ADDR + PAYLOAD_OFF:#x}")
     print(f"dtb     {len(dtb)} bytes at {args.dtb_addr:#x}")
     print(f"sha256  {manifest['bundle']['sha256']}")

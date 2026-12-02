@@ -53,10 +53,10 @@ def unique(path):
 def open_raw(device, baud):
     fd = os.open(device, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
     attrs = termios.tcgetattr(fd)
-    attrs[0] = 0                      # iflag: no CR/NL or flow translation
-    attrs[1] = 0                      # oflag: no output post-processing
+    attrs[0] = 0  # iflag: no CR/NL or flow translation
+    attrs[1] = 0  # oflag: no output post-processing
     attrs[2] = termios.CS8 | termios.CREAD | termios.CLOCAL
-    attrs[3] = 0                      # lflag: raw, no echo, no signals
+    attrs[3] = 0  # lflag: raw, no echo, no signals
     speed = getattr(termios, "B%d" % baud, termios.B115200)
     attrs[4] = attrs[5] = speed
     termios.tcsetattr(fd, termios.TCSANOW, attrs)
@@ -75,21 +75,30 @@ def write_all(fd, data):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Capture the iPad USB console to a timestamped log.")
-    parser.add_argument("device", nargs="?", default="/dev/cuaU0",
-                        help="serial device (default /dev/cuaU0)")
-    parser.add_argument("--baud", type=int, default=115200,
-                        help="line speed for the tty (default 115200; a "
-                             "CDC-ACM link ignores it)")
-    parser.add_argument("--log",
-                        help="log file (default ipad-console-<UTC>.log)")
-    parser.add_argument("--duration", type=float,
-                        help="stop after this many seconds")
-    parser.add_argument("--send", metavar="TEXT",
-                        help="write TEXT and CR once after opening; an empty "
-                             "TEXT sends only the CR")
-    parser.add_argument("--quiet", action="store_true",
-                        help="do not echo the stream to stdout")
+        description="Capture the iPad USB console to a timestamped log."
+    )
+    parser.add_argument(
+        "device",
+        nargs="?",
+        default="/dev/cuaU0",
+        help="serial device (default /dev/cuaU0)",
+    )
+    parser.add_argument(
+        "--baud",
+        type=int,
+        default=115200,
+        help="line speed for the tty (default 115200; a CDC-ACM link ignores it)",
+    )
+    parser.add_argument("--log", help="log file (default ipad-console-<UTC>.log)")
+    parser.add_argument("--duration", type=float, help="stop after this many seconds")
+    parser.add_argument(
+        "--send",
+        metavar="TEXT",
+        help="write TEXT and CR once after opening; an empty TEXT sends only the CR",
+    )
+    parser.add_argument(
+        "--quiet", action="store_true", help="do not echo the stream to stdout"
+    )
     args = parser.parse_args()
 
     logpath = unique(args.log or "ipad-console-%s.log" % stamp())
@@ -123,8 +132,7 @@ def main():
                     fd = open_raw(args.device, args.baud)
                 except OSError as error:
                     if not seen:
-                        sys.stderr.write("cannot open %s: %s\n"
-                                         % (args.device, error))
+                        sys.stderr.write("cannot open %s: %s\n" % (args.device, error))
                         return 1
                     time.sleep(1.0)
                     continue
@@ -145,8 +153,7 @@ def main():
                 data = b""
 
             if not data:
-                note("device lost at %s; waiting for it to come back"
-                     % stamp())
+                note("device lost at %s; waiting for it to come back" % stamp())
                 os.close(fd)
                 fd = None
                 time.sleep(0.5)

@@ -89,11 +89,16 @@ class Rsp:
                 self._fill(end + 3)
                 continue
             data = self.buf[1:end]
-            self.buf = self.buf[end + 3:]
-            if data[:1] == b"O" and len(data) > 1 and len(data) % 2 == 1 and all(
-                chr(byte) in "0123456789abcdefABCDEF" for byte in data[1:]
+            self.buf = self.buf[end + 3 :]
+            if (
+                data[:1] == b"O"
+                and len(data) > 1
+                and len(data) % 2 == 1
+                and all(chr(byte) in "0123456789abcdefABCDEF" for byte in data[1:])
             ):  # console output, not the "OK" reply
-                sys.stdout.write(bytes.fromhex(data[1:].decode()).decode(errors="replace"))
+                sys.stdout.write(
+                    bytes.fromhex(data[1:].decode()).decode(errors="replace")
+                )
                 sys.stdout.flush()
                 continue
             self.sock.sendall(b"+")
@@ -151,14 +156,27 @@ def build_harness(workdir, entry):
     obj = workdir / "a5-emu-harness.o"
     binary = workdir / "a5-emu-harness.bin"
     subprocess.run(
-        ["clang", "--target=armv7-none-eabi", "-march=armv7-a", "-mfloat-abi=soft",
-         f"-DENTRY_ADDR={entry:#x}",
-         "-c", str(HERE / "a5-emu-harness.S"), "-o", str(obj)],
+        [
+            "clang",
+            "--target=armv7-none-eabi",
+            "-march=armv7-a",
+            "-mfloat-abi=soft",
+            f"-DENTRY_ADDR={entry:#x}",
+            "-c",
+            str(HERE / "a5-emu-harness.S"),
+            "-o",
+            str(obj),
+        ],
         check=True,
     )
     subprocess.run(
-        [sys.executable, str(HERE / "elf-section.py"), ".text.start",
-         str(obj), str(binary)],
+        [
+            sys.executable,
+            str(HERE / "elf-section.py"),
+            ".text.start",
+            str(obj),
+            str(binary),
+        ],
         check=True,
     )
     return binary
@@ -177,7 +195,6 @@ def connect(port, deadline, process=None):
     raise TimeoutError("could not connect to the gdb stub")
 
 
-
 def fdt_props(data, off_struct, off_strings):
     """Map node path -> {property: (offset, length)} for a flattened device tree."""
     pos, path, nodes = off_struct, [], {}
@@ -194,7 +211,7 @@ def fdt_props(data, off_struct, off_strings):
             length, nameoff = struct.unpack_from(">II", data, pos)
             pos += 8
             name_end = data.index(b"\0", off_strings + nameoff)
-            name = data[off_strings + nameoff:name_end].decode()
+            name = data[off_strings + nameoff : name_end].decode()
             key = "/" + "/".join(node for node in path if node)
             nodes.setdefault(key, {})[name] = (pos, length)
             pos = (pos + length + 3) & ~3
@@ -208,17 +225,24 @@ def fdt_props(data, off_struct, off_strings):
 def find_framebuffer(dtb_path):
     """Return (address, size) of a simple-framebuffer node, or None."""
     data = bytearray(pathlib.Path(dtb_path).read_bytes())
-    nodes = fdt_props(data, struct.unpack_from(">I", data, 8)[0],
-                      struct.unpack_from(">I", data, 12)[0])
+    nodes = fdt_props(
+        data,
+        struct.unpack_from(">I", data, 8)[0],
+        struct.unpack_from(">I", data, 12)[0],
+    )
     for props in nodes.values():
         if "compatible" not in props or "reg" not in props:
             continue
         offset, length = props["compatible"]
-        if b"simple-framebuffer" not in data[offset:offset + length].split(b"\0"):
+        if b"simple-framebuffer" not in data[offset : offset + length].split(b"\0"):
             continue
         reg_offset, reg_length = props["reg"]
         addr = struct.unpack_from(">I", data, reg_offset)[0]
-        size = struct.unpack_from(">I", data, reg_offset + 4)[0] if reg_length >= 8 else 0x4000
+        size = (
+            struct.unpack_from(">I", data, reg_offset + 4)[0]
+            if reg_length >= 8
+            else 0x4000
+        )
         return addr, size
     return None
 
@@ -226,13 +250,16 @@ def find_framebuffer(dtb_path):
 def find_framebuffer_geom(dtb_path):
     """Return (address, width, height, stride) for a simple-framebuffer."""
     data = bytearray(pathlib.Path(dtb_path).read_bytes())
-    nodes = fdt_props(data, struct.unpack_from(">I", data, 8)[0],
-                      struct.unpack_from(">I", data, 12)[0])
+    nodes = fdt_props(
+        data,
+        struct.unpack_from(">I", data, 8)[0],
+        struct.unpack_from(">I", data, 12)[0],
+    )
     for props in nodes.values():
         if "compatible" not in props or "width" not in props:
             continue
         offset, length = props["compatible"]
-        if b"simple-framebuffer" not in data[offset:offset + length].split(b"\0"):
+        if b"simple-framebuffer" not in data[offset : offset + length].split(b"\0"):
             continue
 
         def u32(name):
@@ -250,13 +277,16 @@ def patch_uart_dtb(src, dst, stub_pa):
     data = bytearray(pathlib.Path(src).read_bytes())
     if data[:4] != b"\xd0\x0d\xfe\xed":
         raise ValueError("DTB does not start with the FDT magic")
-    nodes = fdt_props(data, struct.unpack_from(">I", data, 8)[0],
-                      struct.unpack_from(">I", data, 12)[0])
+    nodes = fdt_props(
+        data,
+        struct.unpack_from(">I", data, 8)[0],
+        struct.unpack_from(">I", data, 12)[0],
+    )
     chosen = nodes.get("/chosen", {})
     if "stdout-path" not in chosen:
         raise ValueError("DTB has no /chosen/stdout-path")
     offset, length = chosen["stdout-path"]
-    console = data[offset:offset + length].rstrip(b"\0").decode().split(":")[0]
+    console = data[offset : offset + length].rstrip(b"\0").decode().split(":")[0]
     node = nodes.get(console)
     if node is None or "reg" not in node:
         raise ValueError(f"no reg property for console node {console}")
@@ -282,17 +312,22 @@ def drop_hw_only_nodes(dtb):
         return
     with tempfile.TemporaryDirectory() as tmp:
         dts = pathlib.Path(tmp) / "stub.dts"
-        subprocess.run([dtc, "-q", "-I", "dtb", "-O", "dts",
-                        "-o", str(dts), str(dtb)], check=True)
+        subprocess.run(
+            [dtc, "-q", "-I", "dtb", "-O", "dts", "-o", str(dts), str(dtb)], check=True
+        )
         text = dts.read_text()
         pruned = re.sub(
-            r"\n\t*(display-controller|clcd)@[0-9a-f]+ \{.*?\n\t*\};", "",
-            text, flags=re.S)
+            r"\n\t*(display-controller|clcd)@[0-9a-f]+ \{.*?\n\t*\};",
+            "",
+            text,
+            flags=re.S,
+        )
         if pruned == text:
             return
         dts.write_text(pruned)
-        subprocess.run([dtc, "-q", "-I", "dts", "-O", "dtb",
-                        "-o", str(dtb), str(dts)], check=True)
+        subprocess.run(
+            [dtc, "-q", "-I", "dts", "-O", "dtb", "-o", str(dtb), str(dts)], check=True
+        )
 
 
 def write_shot(dtb_path, out_path, monitor_sock):
@@ -310,8 +345,9 @@ def write_shot(dtb_path, out_path, monitor_sock):
             mon.settimeout(30)
             mon.connect(str(monitor_sock))
             mon.recv(4096)
-            mon.sendall(b"pmemsave 0x%x 0x%x %s\n"
-                        % (addr, stride * height, str(dump).encode()))
+            mon.sendall(
+                b"pmemsave 0x%x 0x%x %s\n" % (addr, stride * height, str(dump).encode())
+            )
             data = b""
             while b"(qemu)" not in data:
                 chunk = mon.recv(4096)
@@ -334,37 +370,67 @@ def write_shot(dtb_path, out_path, monitor_sock):
             body += bytes((raw[o + 2], raw[o + 1], raw[o]))
     ppm.write_bytes(b"P6\n%d %d\n255\n" % (width, height) + bytes(body))
     out = pathlib.Path(os.path.expanduser(out_path))
-    subprocess.run(["sips", "-s", "format", "png", str(ppm), "--out",
-                    str(out)], check=False, capture_output=True)
+    subprocess.run(
+        ["sips", "-s", "format", "png", str(ppm), "--out", str(out)],
+        check=False,
+        capture_output=True,
+    )
     print(f"shot: {out}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--payload", required=True)
-    parser.add_argument("--plain", action="store_true",
-                        help="payload is entered at 0x80000040 with no trampoline")
-    parser.add_argument("--bundle", action="store_true",
-                        help="payload is a loader+payload+DTB bundle at 0x80000000")
-    parser.add_argument("--dtb-addr", type=lambda s: int(s, 0), default=DTB_ADDR,
-                        help="DTB address inside a --bundle")
+    parser.add_argument(
+        "--plain",
+        action="store_true",
+        help="payload is entered at 0x80000040 with no trampoline",
+    )
+    parser.add_argument(
+        "--bundle",
+        action="store_true",
+        help="payload is a loader+payload+DTB bundle at 0x80000000",
+    )
+    parser.add_argument(
+        "--dtb-addr",
+        type=lambda s: int(s, 0),
+        default=DTB_ADDR,
+        help="DTB address inside a --bundle",
+    )
     parser.add_argument("--dtb", help="DTB to place at 0x81000000")
     parser.add_argument("--qemu", default="qemu-system-arm")
-    parser.add_argument("--cpu", default="cortex-a7",
-                        help="CPU model; virt offers a7/a15, not the A5's a9")
+    parser.add_argument(
+        "--cpu",
+        default="cortex-a7",
+        help="CPU model; virt offers a7/a15, not the A5's a9",
+    )
     parser.add_argument("--timeout", type=float, default=120.0)
-    parser.add_argument("--run", type=float, metavar="SECONDS",
-                        help="keep executing past the entry checks, sampling the PC")
-    parser.add_argument("--uart", action="store_true",
-                        help="patch the DTB's console UART onto a zeroed RAM page")
-    parser.add_argument("--console", action="store_true",
-                        help="capture console writes with a UART watchpoint (implies --uart)")
-    parser.add_argument("--wdog-check", action="store_true",
-                        help="expect the test image to type 'wdogctl -d' at the "
-                             "console and check its status (implies --console)")
+    parser.add_argument(
+        "--run",
+        type=float,
+        metavar="SECONDS",
+        help="keep executing past the entry checks, sampling the PC",
+    )
+    parser.add_argument(
+        "--uart",
+        action="store_true",
+        help="patch the DTB's console UART onto a zeroed RAM page",
+    )
+    parser.add_argument(
+        "--console",
+        action="store_true",
+        help="capture console writes with a UART watchpoint (implies --uart)",
+    )
+    parser.add_argument(
+        "--wdog-check",
+        action="store_true",
+        help="expect the test image to type 'wdogctl -d' at the "
+        "console and check its status (implies --console)",
+    )
     parser.add_argument("--log", help="keep the emulator log here")
-    parser.add_argument("--shot", metavar="PATH",
-                        help="write the framebuffer console to PATH (.png)")
+    parser.add_argument(
+        "--shot", metavar="PATH", help="write the framebuffer console to PATH (.png)"
+    )
     args = parser.parse_args()
 
     if args.wdog_check:
@@ -384,7 +450,8 @@ def main():
         base = BUNDLE_PAYLOAD_OFF if args.bundle else 0
         load = BUNDLE_LOAD if args.bundle else TRAMP_LOAD
         magic, src, dst, length = struct.unpack_from(
-            "<IIII", payload, base + PARAMS - TRAMP_LOAD)
+            "<IIII", payload, base + PARAMS - TRAMP_LOAD
+        )
         expected = payload[base + KERNEL_OFF : base + KERNEL_OFF + length]
 
     workdir = pathlib.Path(tempfile.mkdtemp(prefix="a5-qemu-"))
@@ -394,7 +461,7 @@ def main():
         if args.dtb:
             parser.error("--bundle takes the DTB from the bundle")
         slice_path = workdir / "dtb-slice.dtb"
-        slice_path.write_bytes(payload[args.dtb_addr - BUNDLE_LOAD:])
+        slice_path.write_bytes(payload[args.dtb_addr - BUNDLE_LOAD :])
         dtb_path = slice_path
     if args.uart:
         if dtb_path is None:
@@ -406,7 +473,7 @@ def main():
         if args.bundle:
             patched_bundle = workdir / "bundle-uart-stub.bin"
             image = bytearray(payload)
-            image[args.dtb_addr - BUNDLE_LOAD:] = patched.read_bytes()
+            image[args.dtb_addr - BUNDLE_LOAD :] = patched.read_bytes()
             patched_bundle.write_bytes(image)
             payload_path = patched_bundle
     framebuffer = find_framebuffer(dtb_path) if dtb_path is not None else None
@@ -415,17 +482,32 @@ def main():
     port = free_port()
 
     command = [
-        args.qemu, "-M", "virt,highmem=off", "-cpu", args.cpu, "-m", "2048",
-        "-nographic", "-no-reboot",
-        "-semihosting-config", "enable=on,target=native",
-        "-gdb", f"tcp:127.0.0.1:{port}", "-S",
-        "-device", f"loader,file={payload_path},addr={load:#x},force-raw=on",
-        "-device", f"loader,file={harness},addr={HARNESS_LOAD:#x},force-raw=on",
-        "-monitor", f"unix:{monitor_sock},server,nowait",
+        args.qemu,
+        "-M",
+        "virt,highmem=off",
+        "-cpu",
+        args.cpu,
+        "-m",
+        "2048",
+        "-nographic",
+        "-no-reboot",
+        "-semihosting-config",
+        "enable=on,target=native",
+        "-gdb",
+        f"tcp:127.0.0.1:{port}",
+        "-S",
+        "-device",
+        f"loader,file={payload_path},addr={load:#x},force-raw=on",
+        "-device",
+        f"loader,file={harness},addr={HARNESS_LOAD:#x},force-raw=on",
+        "-monitor",
+        f"unix:{monitor_sock},server,nowait",
     ]
     if dtb_path is not None and not args.bundle:
-        command += ["-device",
-                    f"loader,file={dtb_path},addr={DTB_ADDR:#x},force-raw=on"]
+        command += [
+            "-device",
+            f"loader,file={dtb_path},addr={DTB_ADDR:#x},force-raw=on",
+        ]
     emu_log = workdir / "qemu-trace.log"
     if args.run:
         command[1:1] = ["-d", "int,guest_errors", "-D", str(emu_log)]
@@ -449,13 +531,18 @@ def main():
         else:
             kind = "bundle" if args.bundle else "trampoline payload"
             staged = base + KERNEL_OFF
-            print(f"{kind} {len(payload)} bytes at {load:#x}, "
-                  f"kernel staged at {load + staged:#x}")
+            print(
+                f"{kind} {len(payload)} bytes at {load:#x}, "
+                f"kernel staged at {load + staged:#x}"
+            )
             if magic != PARAM_MAGIC:
                 raise AssertionError(
-                    f"parameter magic is {magic:#x}, expected {PARAM_MAGIC:#x}")
+                    f"parameter magic is {magic:#x}, expected {PARAM_MAGIC:#x}"
+                )
             if dst != ENTRY or src != TRAMP_LOAD + KERNEL_OFF:
-                raise AssertionError(f"unexpected parameters: src={src:#x} dst={dst:#x}")
+                raise AssertionError(
+                    f"unexpected parameters: src={src:#x} dst={dst:#x}"
+                )
             if len(expected) != length:
                 raise AssertionError("staged kernel is truncated")
 
@@ -471,7 +558,8 @@ def main():
                 raise RuntimeError(f"unexpected continue reply {reply!r}")
             if rsp.regs()[15] != SCRATCH:
                 raise RuntimeError(
-                    f"stopped at {rsp.regs()[15]:#x}, not the trampoline scratch")
+                    f"stopped at {rsp.regs()[15]:#x}, not the trampoline scratch"
+                )
             rsp.cmd(f"z1,{SCRATCH:x},4")
         if rsp.cmd(f"Z1,{ENTRY:x},4") not in ("OK", ""):
             rsp.cmd(f"Z0,{ENTRY:x},4")
@@ -501,8 +589,11 @@ def main():
         print(f"image {len(expected)} bytes at {ENTRY:#x}: sha256 {got}")
         if got != want:
             raise AssertionError("image at the entry does not match the payload")
-        print("image matches the payload" if args.plain
-              else "image matches the staged kernel")
+        print(
+            "image matches the payload"
+            if args.plain
+            else "image matches the staged kernel"
+        )
 
         rsp.cmd(f"z1,{ENTRY:x},4")
         reply = rsp.cmd("s")
@@ -523,11 +614,16 @@ def main():
                 rsp.send_only("c")
             text = emu_log.read_text(errors="replace") if emu_log.exists() else ""
             lines = text.splitlines()
-            first = next((i for i, line in enumerate(lines)
-                          if "Taking exception" in line), None)
+            first = next(
+                (i for i, line in enumerate(lines) if "Taking exception" in line), None
+            )
             if first is None:
                 print("no exception logged")
-                last = next((line for line in reversed(lines) if line.startswith("IN: ")), None)
+                last = next(
+                    (line for line in reversed(lines) if line.startswith("IN: ")), None
+                )
+                if last is not None:
+                    print("last instruction: " + last)
             else:
                 print("first exception:")
                 for line in lines[first : first + 4]:
@@ -563,8 +659,7 @@ def main():
                         faddr, fsize = framebuffer
                         try:
                             rsp.cmd("Qqemu.PhyMemMode:1")
-                            fb_early = rsp.read(faddr, min(fsize, 0x8000),
-                                                chunk=0x1000)
+                            fb_early = rsp.read(faddr, min(fsize, 0x8000), chunk=0x1000)
                         except (socket.timeout, RuntimeError):
                             fb_early = None
                         finally:
@@ -573,11 +668,9 @@ def main():
                             except (socket.timeout, RuntimeError):
                                 pass
                         if fb_early is not None:
-                            words = struct.unpack(
-                                f"<{len(fb_early) // 4}I", fb_early)
+                            words = struct.unpack(f"<{len(fb_early) // 4}I", fb_early)
                             drawn = sum(1 for word in words if word)
-                            print(f"  early framebuffer sample: {drawn} "
-                                  f"non-zero words")
+                            print(f"  early framebuffer sample: {drawn} non-zero words")
                             if drawn == 0:
                                 fb_early = None
                     rsp.send_only("c")
@@ -628,13 +721,15 @@ def main():
             print()
             if marker not in text:
                 failure = failure or AssertionError(
-                    "console did not reach the /etc/rc marker")
+                    "console did not reach the /etc/rc marker"
+                )
             elif prompt not in bytes(text[marker_end:]):
                 print("note: no shell prompt captured after /etc/rc")
             if args.wdog_check:
                 if b"WDOG_DISARM:0" not in text:
                     failure = failure or AssertionError(
-                        "console did not run wdogctl -d; no WDOG_DISARM:0")
+                        "console did not run wdogctl -d; no WDOG_DISARM:0"
+                    )
                 else:
                     print("console: wdogctl -d through the shell returned 0")
         if framebuffer is not None:
@@ -660,11 +755,14 @@ def main():
             if pixels is not None:
                 words = struct.unpack(f"<{len(pixels) // 4}I", pixels)
                 nonzero = sum(1 for word in words if word)
-                print(f"framebuffer {addr:#x}: {nonzero}/{len(words)} non-zero words, "
-                      f"{len(set(words))} distinct")
+                print(
+                    f"framebuffer {addr:#x}: {nonzero}/{len(words)} non-zero words, "
+                    f"{len(set(words))} distinct"
+                )
                 if nonzero == 0:
                     failure = failure or AssertionError(
-                        f"framebuffer at {addr:#x} was never drawn")
+                        f"framebuffer at {addr:#x} was never drawn"
+                    )
                 if args.shot:
                     write_shot(dtb_path, args.shot, monitor_sock)
     except Exception as exc:  # noqa: BLE001 - report the reason for the failure

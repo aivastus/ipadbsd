@@ -34,8 +34,11 @@ def replace_once(path: pathlib.Path, old: str, new: str, marker: str) -> bool:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--src", default="/usr/src/netbsd",
-                        help="NetBSD source tree (default /usr/src/netbsd)")
+    parser.add_argument(
+        "--src",
+        default="/usr/src/netbsd",
+        help="NetBSD source tree (default /usr/src/netbsd)",
+    )
     args = parser.parse_args()
     src = pathlib.Path(args.src)
     sdmmc = src / "sys/dev/sdmmc"
@@ -52,16 +55,27 @@ def main() -> int:
     genfb = src / "sys/dev/wsfb/genfb.c"
     rasops = src / "sys/dev/rasops/rasops.c"
     exynos_uart = src / "sys/arch/arm/samsung/exynos_uart.c"
-    for path in (sdhcvar, sdhc, sdmmc_cis, sdmmc_io, bwfm, bwfm_c, bwfmreg,
-                 simplefb, arm_simplefb, genfb, rasops, exynos_uart):
+    for path in (
+        sdhcvar,
+        sdhc,
+        sdmmc_cis,
+        sdmmc_io,
+        bwfm,
+        bwfm_c,
+        bwfmreg,
+        simplefb,
+        arm_simplefb,
+        genfb,
+        rasops,
+        exynos_uart,
+    ):
         if not path.is_file():
             raise SystemExit(f"{path}: not found")
 
     changed = 0
     if replace_once(
         sdhcvar,
-        "#define\tSDHC_FLAG_BROKEN_ADMA\t0x10000000 "
-        "/* ADMA engine does not work */\n",
+        "#define\tSDHC_FLAG_BROKEN_ADMA\t0x10000000 /* ADMA engine does not work */\n",
         "#define\tSDHC_FLAG_BROKEN_ADMA\t0x10000000 "
         "/* ADMA engine does not work */\n"
         "#define\tSDHC_FLAG_FORCE_V2\t0x20000000 "
@@ -70,8 +84,14 @@ def main() -> int:
     ):
         changed += 1
 
-    if "\tint (*sc_vendor_data_reset)(struct sdhc_softc *);\n" not in sdhcvar.read_text():
-        if "\tvoid (*sc_vendor_data_reset)(struct sdhc_softc *);\n" in sdhcvar.read_text():
+    if (
+        "\tint (*sc_vendor_data_reset)(struct sdhc_softc *);\n"
+        not in sdhcvar.read_text()
+    ):
+        if (
+            "\tvoid (*sc_vendor_data_reset)(struct sdhc_softc *);\n"
+            in sdhcvar.read_text()
+        ):
             if replace_once(
                 sdhcvar,
                 "\tvoid (*sc_vendor_data_reset)(struct sdhc_softc *);\n",
@@ -81,8 +101,7 @@ def main() -> int:
                 changed += 1
         elif replace_once(
             sdhcvar,
-            "\tvoid (*sc_vendor_hw_reset)(struct sdhc_softc *, "
-            "struct sdhc_host *);\n",
+            "\tvoid (*sc_vendor_hw_reset)(struct sdhc_softc *, struct sdhc_host *);\n",
             "\tvoid (*sc_vendor_hw_reset)(struct sdhc_softc *, "
             "struct sdhc_host *);\n"
             "\tint (*sc_vendor_data_reset)(struct sdhc_softc *);\n",
@@ -95,14 +114,14 @@ def main() -> int:
         "\t} else {\n"
         "\t\tsdhcver = HREAD2(hp, SDHC_HOST_CTL_VERSION);\n"
         "\t}\n"
-        "\taprint_normal_dev(sc->sc_dev, \"SDHC \");\n",
+        '\taprint_normal_dev(sc->sc_dev, "SDHC ");\n',
         "\t} else {\n"
         "\t\tsdhcver = HREAD2(hp, SDHC_HOST_CTL_VERSION);\n"
         "\t}\n"
         "\tif (ISSET(sc->sc_flags, SDHC_FLAG_FORCE_V2))\n"
         "\t\tsdhcver = (sdhcver & ~SDHC_SPEC_VERS_MASK) |\n"
         "\t\t    SDHC_SPEC_VERS_200;\n"
-        "\taprint_normal_dev(sc->sc_dev, \"SDHC \");\n",
+        '\taprint_normal_dev(sc->sc_dev, "SDHC ");\n',
         "SDHC_FLAG_FORCE_V2",
     ):
         changed += 1
@@ -209,11 +228,8 @@ def main() -> int:
 
     if replace_once(
         arm_simplefb,
-        "\tbool\t\tsc_swapped;\n"
-        "\tbool\t\tsc_10bit;\n",
-        "\tbool\t\tsc_swapped;\n"
-        "\tbool\t\tsc_10bit;\n"
-        "\tbool\t\tsc_rotate_cw;\n",
+        "\tbool\t\tsc_swapped;\n\tbool\t\tsc_10bit;\n",
+        "\tbool\t\tsc_swapped;\n\tbool\t\tsc_10bit;\n\tbool\t\tsc_rotate_cw;\n",
         "sc_rotate_cw;",
     ):
         changed += 1
@@ -230,8 +246,7 @@ def main() -> int:
 
     if replace_once(
         arm_simplefb,
-        "\tsc->sc_swapped = swapped;\n"
-        "\tsc->sc_10bit = is_10bit;\n",
+        "\tsc->sc_swapped = swapped;\n\tsc->sc_10bit = is_10bit;\n",
         "\tsc->sc_swapped = swapped;\n"
         "\tsc->sc_10bit = is_10bit;\n"
         '\tsc->sc_rotate_cw = of_hasprop(phandle, "rotate-cw");\n',
@@ -254,7 +269,7 @@ def main() -> int:
         "\t\tri->ri_flg |= RI_FULLCLEAR;\n",
         "\tri->ri_flg = RI_CENTER;\n"
         "\trotate_cw = false;\n"
-        '\tprop_dictionary_get_bool(device_properties(sc->sc_dev),\n'
+        "\tprop_dictionary_get_bool(device_properties(sc->sc_dev),\n"
         '\t    "rotate-cw", &rotate_cw);\n'
         "\tif (rotate_cw)\n"
         "\t\tri->ri_flg |= RI_ROTATE_CW;\n"
@@ -426,7 +441,7 @@ def main() -> int:
         "\t    sdmmc_io_set_blocklen(sc->sc_sf[2],\n"
         "\t    saa->sf->sc->sc_fn0->cis.product ==\n"
         "\t    SDMMC_PRODUCT_BROADCOM_BCM4329 ? 128 : 512) != 0) {\n"
-        "\t\taprint_error_dev(self, \"cannot set SDIO block length\\n\");\n"
+        '\t\taprint_error_dev(self, "cannot set SDIO block length\\n");\n'
         "\t\tgoto err;\n"
         "\t}\n",
         "SDMMC_PRODUCT_BROADCOM_BCM4329 ? 128 : 512",
@@ -452,11 +467,11 @@ def main() -> int:
     if replace_once(
         bwfm,
         "\tintstat = bwfm_sdio_dev_read(sc, BWFM_SDPCMD_INTSTATUS);\n"
-        "\tDPRINTF((\"%s: intstat 0x%\" PRIx32 \"\\n\", DEVNAME(sc), intstat));\n",
+        '\tDPRINTF(("%s: intstat 0x%" PRIx32 "\\n", DEVNAME(sc), intstat));\n',
         "\tintstat = bwfm_sdio_dev_read(sc, BWFM_SDPCMD_INTSTATUS);\n"
         "\tif (sc->sc_sc.sc_chip.ch_chip == BRCM_CC_4329_CHIP_ID)\n"
         "\t\tintstat &= ~SDPCMD_INTSTATUS_CHIPACTIVE;\n"
-        "\tDPRINTF((\"%s: intstat 0x%\" PRIx32 \"\\n\", DEVNAME(sc), intstat));\n",
+        '\tDPRINTF(("%s: intstat 0x%" PRIx32 "\\n", DEVNAME(sc), intstat));\n',
         "intstat &= ~SDPCMD_INTSTATUS_CHIPACTIVE;",
     ):
         changed += 1
@@ -558,14 +573,14 @@ def main() -> int:
         bwfm,
         "\tif (bwfm_nvram_convert(nvram, nvlen, &nvsize)) {\n"
         "\t\taprint_error_dev(bwfm->sc_dev,\n"
-        "\t\t    \"unable to convert %s file\\n\",\n"
+        '\t\t    "unable to convert %s file\\n",\n'
         "\t\t    bwfm_firmware_description(BWFM_FILETYPE_NVRAM));\n"
         "\t\tgoto err;\n"
         "\t}\n"
         "\n"
         "\tsc->sc_alp_only = true;\n"
         "\tif (bwfm_sdio_load_microcode(sc, ucode, ucsize, nvram, nvsize) != 0) {\n"
-        "\t\taprint_error_dev(bwfm->sc_dev, \"could not load microcode\\n\");\n"
+        '\t\taprint_error_dev(bwfm->sc_dev, "could not load microcode\\n");\n'
         "\t\tgoto err;\n"
         "\t}\n"
         "\tsc->sc_alp_only = false;\n",
@@ -580,7 +595,7 @@ def main() -> int:
         "\t\tint ucerr;\n"
         "\t\tif (nvlen > 1024 * 1024) {\n"
         "\t\t\taprint_error_dev(bwfm->sc_dev,\n"
-        "\t\t\t    \"%s file too large (%zu bytes)\\n\",\n"
+        '\t\t\t    "%s file too large (%zu bytes)\\n",\n'
         "\t\t\t    bwfm_firmware_description(BWFM_FILETYPE_NVRAM),\n"
         "\t\t\t    nvlen);\n"
         "\t\t\tgoto err;\n"
@@ -591,7 +606,7 @@ def main() -> int:
         "\t\tif (bwfm_nvram_convert(nvbuf, nvlen + 8, &nvsize)) {\n"
         "\t\t\tkmem_free(nvbuf, nvlen + 8);\n"
         "\t\t\taprint_error_dev(bwfm->sc_dev,\n"
-        "\t\t\t    \"unable to convert %s file\\n\",\n"
+        '\t\t\t    "unable to convert %s file\\n",\n'
         "\t\t\t    bwfm_firmware_description(BWFM_FILETYPE_NVRAM));\n"
         "\t\t\tgoto err;\n"
         "\t\t}\n"
@@ -602,7 +617,7 @@ def main() -> int:
         "\t\tsc->sc_alp_only = false;\n"
         "\t\tif (ucerr != 0) {\n"
         "\t\t\taprint_error_dev(bwfm->sc_dev,\n"
-        "\t\t\t    \"could not load microcode\\n\");\n"
+        '\t\t\t    "could not load microcode\\n");\n'
         "\t\t\tgoto err;\n"
         "\t\t}\n"
         "\t}\n",
@@ -612,10 +627,8 @@ def main() -> int:
 
     if replace_once(
         bwfm,
-        "\t\tif (*src == '\\r' || *src == ' ')\n"
-        "\t\t\tcontinue;\n",
-        "\t\tif (*src == '\\r')\n"
-        "\t\t\tcontinue;\n",
+        "\t\tif (*src == '\\r' || *src == ' ')\n\t\t\tcontinue;\n",
+        "\t\tif (*src == '\\r')\n\t\t\tcontinue;\n",
         "if (*src == '\\r')\n\t\t\tcontinue;",
     ):
         changed += 1
@@ -652,8 +665,7 @@ def main() -> int:
 
     if replace_once(
         bwfmreg,
-        "#define BWFM_C_GET_WSEC\t\t\t\t133\n"
-        "#define BWFM_C_SET_WSEC\t\t\t\t134\n",
+        "#define BWFM_C_GET_WSEC\t\t\t\t133\n#define BWFM_C_SET_WSEC\t\t\t\t134\n",
         "#define BWFM_C_GET_WSEC\t\t\t\t133\n"
         "#define BWFM_C_SET_WSEC\t\t\t\t134\n"
         "#define BWFM_C_GET_WPA_AUTH\t\t\t164\n"
@@ -679,12 +691,12 @@ def main() -> int:
     if replace_once(
         bwfm_c,
         "\tcase BWFM_CHIP_CHIPID_TYPE_SOCI_SB:\n"
-        "\t\tprintf(\"%s: SoC interconnect SB not implemented\\n\",\n"
+        '\t\tprintf("%s: SoC interconnect SB not implemented\\n",\n'
         "\t\t    DEVNAME(sc));\n"
         "\t\treturn 1;\n",
         "\tcase BWFM_CHIP_CHIPID_TYPE_SOCI_SB:\n"
         "\t\tif (sc->sc_chip.ch_chip != BRCM_CC_4329_CHIP_ID) {\n"
-        "\t\t\tprintf(\"%s: SoC interconnect SB chip 0x%x not supported\\n\",\n"
+        '\t\t\tprintf("%s: SoC interconnect SB chip 0x%x not supported\\n",\n'
         "\t\t\t    DEVNAME(sc), sc->sc_chip.ch_chip);\n"
         "\t\t\treturn 1;\n"
         "\t\t}\n"
@@ -719,7 +731,7 @@ def main() -> int:
         "\n"
         "\tidhigh = sc->sc_buscore_ops->bc_read(sc, base + BWFM_SB_IDHIGH);\n"
         "\tif (idhigh == 0xffffffffU) {\n"
-        "\t\tprintf(\"%s: SB core 0x%x at 0x%x unreadable\\n\",\n"
+        '\t\tprintf("%s: SB core 0x%x at 0x%x unreadable\\n",\n'
         "\t\t    DEVNAME(sc), id, base);\n"
         "\t\treturn 1;\n"
         "\t}\n"
@@ -772,7 +784,7 @@ def main() -> int:
         "\t\t\tdelay(10);\n"
         "\t\t}\n"
         "\t\tif (i == 0)\n"
-        "\t\t\tprintf(\"%s: SB core 0x%x busy timeout\\n\",\n"
+        '\t\t\tprintf("%s: SB core 0x%x busy timeout\\n",\n'
         "\t\t\t    DEVNAME(sc), core->co_id);\n"
         "\n"
         "\t\tval = sc->sc_buscore_ops->bc_read(sc, base + BWFM_SB_IDLOW);\n"
@@ -882,14 +894,14 @@ def main() -> int:
     if replace_once(
         bwfm_c,
         '\tif (bwfm_fwvar_var_set_data(sc, "join_pref", join_pref,\n'
-        '\t    sizeof(join_pref))) {\n'
+        "\t    sizeof(join_pref))) {\n"
         '\t\tprintf("%s: could not set join pref\\n", DEVNAME(sc));\n'
-        '\t\treturn EIO;\n'
-        '\t}\n',
+        "\t\treturn EIO;\n"
+        "\t}\n",
         '\tif (bwfm_fwvar_var_set_data(sc, "join_pref", join_pref,\n'
-        '\t    sizeof(join_pref)))\n'
+        "\t    sizeof(join_pref)))\n"
         '\t\tprintf("%s: join pref not set; firmware default kept\\n",\n'
-        '\t\t    DEVNAME(sc));\n',
+        "\t\t    DEVNAME(sc));\n",
         "join pref not set; firmware default kept",
     ):
         changed += 1
@@ -898,30 +910,30 @@ def main() -> int:
         bwfm_c,
         "\tif (bwfm_fwvar_cmd_set_int(sc, BWFM_C_SET_SCAN_CHANNEL_TIME,\n"
         "\t    BWFM_DEFAULT_SCAN_CHANNEL_TIME)) {\n"
-        "\t\tprintf(\"%s: could not set scan channel time\\n\", DEVNAME(sc));\n"
+        '\t\tprintf("%s: could not set scan channel time\\n", DEVNAME(sc));\n'
         "\t\treturn EIO;\n"
         "\t}\n"
         "\tif (bwfm_fwvar_cmd_set_int(sc, BWFM_C_SET_SCAN_UNASSOC_TIME,\n"
         "\t    BWFM_DEFAULT_SCAN_UNASSOC_TIME)) {\n"
-        "\t\tprintf(\"%s: could not set scan unassoc time\\n\", DEVNAME(sc));\n"
+        '\t\tprintf("%s: could not set scan unassoc time\\n", DEVNAME(sc));\n'
         "\t\treturn EIO;\n"
         "\t}\n"
         "\tif (bwfm_fwvar_cmd_set_int(sc, BWFM_C_SET_SCAN_PASSIVE_TIME,\n"
         "\t    BWFM_DEFAULT_SCAN_PASSIVE_TIME)) {\n"
-        "\t\tprintf(\"%s: could not set scan passive time\\n\", DEVNAME(sc));\n"
+        '\t\tprintf("%s: could not set scan passive time\\n", DEVNAME(sc));\n'
         "\t\treturn EIO;\n"
         "\t}\n",
         "\tif (bwfm_fwvar_cmd_set_int(sc, BWFM_C_SET_SCAN_CHANNEL_TIME,\n"
         "\t    BWFM_DEFAULT_SCAN_CHANNEL_TIME))\n"
-        "\t\tDPRINTF((\"%s: scan channel time not set; firmware default kept\\n\",\n"
+        '\t\tDPRINTF(("%s: scan channel time not set; firmware default kept\\n",\n'
         "\t\t    DEVNAME(sc)));\n"
         "\tif (bwfm_fwvar_cmd_set_int(sc, BWFM_C_SET_SCAN_UNASSOC_TIME,\n"
         "\t    BWFM_DEFAULT_SCAN_UNASSOC_TIME))\n"
-        "\t\tDPRINTF((\"%s: scan unassoc time not set; firmware default kept\\n\",\n"
+        '\t\tDPRINTF(("%s: scan unassoc time not set; firmware default kept\\n",\n'
         "\t\t    DEVNAME(sc)));\n"
         "\tif (bwfm_fwvar_cmd_set_int(sc, BWFM_C_SET_SCAN_PASSIVE_TIME,\n"
         "\t    BWFM_DEFAULT_SCAN_PASSIVE_TIME))\n"
-        "\t\tDPRINTF((\"%s: scan passive time not set; firmware default kept\\n\",\n"
+        '\t\tDPRINTF(("%s: scan passive time not set; firmware default kept\\n",\n'
         "\t\t    DEVNAME(sc)));\n",
         "scan channel time not set; firmware default kept",
     ):
@@ -961,11 +973,11 @@ def main() -> int:
         "\tif (len != sizeof(uint32_t))\n"
         "\t\treturn EOPNOTSUPP;\n"
         "\n"
-        "\tif (strcmp(name, \"wsec\") == 0)\n"
+        '\tif (strcmp(name, "wsec") == 0)\n'
         "\t\tcmd = set ? BWFM_C_SET_WSEC : BWFM_C_GET_WSEC;\n"
-        "\telse if (strcmp(name, \"auth\") == 0)\n"
+        '\telse if (strcmp(name, "auth") == 0)\n'
         "\t\tcmd = set ? BWFM_C_SET_AUTH : BWFM_C_GET_AUTH;\n"
-        "\telse if (strcmp(name, \"wpa_auth\") == 0)\n"
+        '\telse if (strcmp(name, "wpa_auth") == 0)\n'
         "\t\tcmd = set ? BWFM_C_SET_WPA_AUTH : BWFM_C_GET_WPA_AUTH;\n"
         "\telse\n"
         "\t\treturn EOPNOTSUPP;\n"
@@ -1035,13 +1047,8 @@ def main() -> int:
 
     if replace_once(
         exynos_uart,
-        "\tvoid *sc_ih;\n"
-        "\n"
-        "\tbool sc_console;\n",
-        "\tvoid *sc_ih;\n"
-        "\tint sc_phandle;\n"
-        "\n"
-        "\tbool sc_console;\n",
+        "\tvoid *sc_ih;\n\n\tbool sc_console;\n",
+        "\tvoid *sc_ih;\n\tint sc_phandle;\n\n\tbool sc_console;\n",
         "int sc_phandle;",
     ):
         changed += 1
@@ -1059,17 +1066,17 @@ def main() -> int:
     if replace_once(
         exynos_uart,
         "\tif (!fdtbus_intr_str(phandle, 0, intrstr, sizeof(intrstr))) {\n"
-        "\t\taprint_error(\": failed to decode interrupt\\n\");\n"
+        '\t\taprint_error(": failed to decode interrupt\\n");\n'
         "\t\treturn;\n"
         "\t}\n"
-        "\tclk_uart = fdtbus_clock_get(phandle, \"uart\");\n"
+        '\tclk_uart = fdtbus_clock_get(phandle, "uart");\n'
         "\tif (clk_uart == NULL || clk_enable(clk_uart) != 0) {\n"
-        "\t\taprint_error(\": failed to enable uart clock\\n\");\n"
+        '\t\taprint_error(": failed to enable uart clock\\n");\n'
         "\t\treturn;\n"
         "\t}\n"
-        "\tclk_uart_baud0 = fdtbus_clock_get(phandle, \"clk_uart_baud0\");\n"
+        '\tclk_uart_baud0 = fdtbus_clock_get(phandle, "clk_uart_baud0");\n'
         "\tif (clk_uart_baud0 == NULL || clk_enable(clk_uart_baud0) != 0) {\n"
-        "\t\taprint_error(\": failed to enable clk_uart_baud0 clock\\n\");\n"
+        '\t\taprint_error(": failed to enable clk_uart_baud0 clock\\n");\n'
         "\t\treturn;\n"
         "\t}\n",
         "",
@@ -1095,7 +1102,7 @@ def main() -> int:
         "\tsc->sc_ih = fdtbus_intr_establish_xname(phandle, 0, IPL_SERIAL,\n"
         "\t    0, exynos_uart_intr, sc, device_xname(self));\n"
         "\tif (sc->sc_ih == NULL) {\n"
-        "\t\taprint_error(\": failed to establish interrupt on %s\\n\",\n"
+        '\t\taprint_error(": failed to establish interrupt on %s\\n",\n'
         "\t\t    intrstr);\n"
         "\t\treturn;\n"
         "\t}\n",
@@ -1124,23 +1131,19 @@ def main() -> int:
 
     if replace_once(
         exynos_uart,
-        "\taprint_normal_dev(self, \"interrupting on %s\\n\", intrstr);\n"
+        '\taprint_normal_dev(self, "interrupting on %s\\n", intrstr);\n'
         "}\n"
         "\n"
         "static int\n"
         "exynos_uart_cngetc",
-        "}\n"
-        "\n"
-        "static int\n"
-        "exynos_uart_cngetc",
+        "}\n\nstatic int\nexynos_uart_cngetc",
         "/* A handler exists now, so receive interrupts can be enabled. */",
     ):
         changed += 1
 
     if replace_once(
         exynos_uart,
-        "static int\n"
-        "exynos_uart_intr(void *priv)\n",
+        "static int\nexynos_uart_intr(void *priv)\n",
         "static void\n"
         "exynos_uart_intr_establish(device_t self)\n"
         "{\n"
@@ -1150,27 +1153,27 @@ def main() -> int:
         "\n"
         "\tstruct clk *clk_uart, *clk_uart_baud0;\n"
         "\n"
-        "\tclk_uart = fdtbus_clock_get(sc->sc_phandle, \"uart\");\n"
+        '\tclk_uart = fdtbus_clock_get(sc->sc_phandle, "uart");\n'
         "\tif (clk_uart == NULL || clk_enable(clk_uart) != 0) {\n"
-        "\t\taprint_error_dev(self, \"failed to enable uart clock\\n\");\n"
+        '\t\taprint_error_dev(self, "failed to enable uart clock\\n");\n'
         "\t\treturn;\n"
         "\t}\n"
-        "\tclk_uart_baud0 = fdtbus_clock_get(sc->sc_phandle, \"clk_uart_baud0\");\n"
+        '\tclk_uart_baud0 = fdtbus_clock_get(sc->sc_phandle, "clk_uart_baud0");\n'
         "\tif (clk_uart_baud0 == NULL || clk_enable(clk_uart_baud0) != 0) {\n"
-        "\t\taprint_error_dev(self, \"failed to enable clk_uart_baud0 clock\\n\");\n"
+        '\t\taprint_error_dev(self, "failed to enable clk_uart_baud0 clock\\n");\n'
         "\t\treturn;\n"
         "\t}\n"
         "\tsc->sc_freq = clk_get_rate(clk_uart_baud0);\n"
         "\n"
         "\tif (!fdtbus_intr_str(sc->sc_phandle, 0, intrstr, sizeof(intrstr))) {\n"
-        "\t\taprint_error_dev(self, \"failed to decode interrupt\\n\");\n"
+        '\t\taprint_error_dev(self, "failed to decode interrupt\\n");\n'
         "\t\treturn;\n"
         "\t}\n"
         "\n"
         "\tsc->sc_ih = fdtbus_intr_establish_xname(sc->sc_phandle, 0, IPL_SERIAL,\n"
         "\t    0, exynos_uart_intr, sc, device_xname(self));\n"
         "\tif (sc->sc_ih == NULL) {\n"
-        "\t\taprint_error_dev(self, \"failed to establish interrupt on %s\\n\",\n"
+        '\t\taprint_error_dev(self, "failed to establish interrupt on %s\\n",\n'
         "\t\t    intrstr);\n"
         "\t\treturn;\n"
         "\t}\n"
@@ -1181,7 +1184,7 @@ def main() -> int:
         "\t\tucon |= __SHIFTIN(3, UCON_RXTO);\n"
         "\tWR4(sc, SSCOM_UCON, ucon);\n"
         "\n"
-        "\taprint_normal_dev(self, \"interrupting on %s\\n\", intrstr);\n"
+        '\taprint_normal_dev(self, "interrupting on %s\\n", intrstr);\n'
         "}\n"
         "\n"
         "static int\n"

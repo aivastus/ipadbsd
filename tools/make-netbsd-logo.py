@@ -13,6 +13,7 @@ Encoding (hybrid 16-color RLE in raw scanline order):
 
 import argparse
 from pathlib import Path
+
 from PIL import Image
 
 
@@ -20,12 +21,13 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("src", type=Path, help="Source PNG logo (RGBA/RGB)")
     ap.add_argument("out", type=Path, help="Output GNU as .inc file")
-    ap.add_argument("--width", type=int, default=480,
-                    help="Portrait logo width in pixels (<= 768)")
-    ap.add_argument("--colors", type=int, default=16,
-                    help="Palette size (<= 16)")
-    ap.add_argument("--bg", default="000000",
-                    help="Background hex RGB color (default 000000)")
+    ap.add_argument(
+        "--width", type=int, default=480, help="Portrait logo width in pixels (<= 768)"
+    )
+    ap.add_argument("--colors", type=int, default=16, help="Palette size (<= 16)")
+    ap.add_argument(
+        "--bg", default="000000", help="Background hex RGB color (default 000000)"
+    )
     args = ap.parse_args()
 
     if not (1 <= args.width <= 768):
@@ -33,7 +35,7 @@ def main() -> None:
     if not (2 <= args.colors <= 16):
         raise SystemExit("colors must be in 2..16")
     bg_rgb = int(args.bg.removeprefix("0x").removeprefix("#"), 16)
-    bg_r, bg_g, bg_b = (bg_rgb >> 16) & 0xff, (bg_rgb >> 8) & 0xff, bg_rgb & 0xff
+    bg_r, bg_g, bg_b = (bg_rgb >> 16) & 0xFF, (bg_rgb >> 8) & 0xFF, bg_rgb & 0xFF
 
     im = Image.open(args.src).convert("RGBA")
     bg = Image.new("RGBA", im.size, (bg_r, bg_g, bg_b, 255))
@@ -43,14 +45,14 @@ def main() -> None:
     if ph > 1024:
         raise SystemExit(f"portrait height {ph} exceeds 1024")
     resized = comp.resize((pw, ph), Image.Resampling.LANCZOS)
-    q = resized.quantize(colors=args.colors,
-                         method=Image.Quantize.MEDIANCUT,
-                         dither=Image.Dither.NONE)
-    pal_raw = q.getpalette()[:args.colors * 3]
+    q = resized.quantize(
+        colors=args.colors, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE
+    )
+    pal_raw = q.getpalette()[: args.colors * 3]
     palette = []
     for i in range(args.colors):
-        r, g, b = pal_raw[i * 3:i * 3 + 3]
-        palette.append(0xff000000 | (r << 16) | (g << 8) | b)
+        r, g, b = pal_raw[i * 3 : i * 3 + 3]
+        palette.append(0xFF000000 | (r << 16) | (g << 8) | b)
 
     # Raw framebuffer layout for portrait with Home at bottom (RI_ROTATE_CW):
     #   visual (px, py) -> raw (rx = 1023 - (py0 + py), ry = px0 + px)
@@ -64,8 +66,9 @@ def main() -> None:
     raw_x0 = 1024 - py0 - ph
     raw_y0 = px0
 
-    pixels = [q.getpixel((ry, ph - 1 - rx))
-              for ry in range(raw_h) for rx in range(raw_w)]
+    pixels = [
+        q.getpixel((ry, ph - 1 - rx)) for ry in range(raw_h) for rx in range(raw_w)
+    ]
     rle = bytearray()
     i = 0
     n = len(pixels)
@@ -88,7 +91,7 @@ def main() -> None:
         f"#define LOGO_RAW_Y0\t{raw_y0}",
         f"#define LOGO_RAW_W\t{raw_w}",
         f"#define LOGO_RAW_H\t{raw_h}",
-        f"#define LOGO_BG_COLOR\t0x{(0xff000000 | bg_rgb):08x}",
+        f"#define LOGO_BG_COLOR\t0x{(0xFF000000 | bg_rgb):08x}",
         "#else",
         "\t.balign\t4",
         "logo_palette:",
@@ -98,14 +101,16 @@ def main() -> None:
     lines.append("")
     lines.append("logo_rle:")
     for off in range(0, len(rle), 16):
-        chunk = ", ".join(f"0x{b:02x}" for b in rle[off:off + 16])
+        chunk = ", ".join(f"0x{b:02x}" for b in rle[off : off + 16])
         lines.append(f"\t.byte\t{chunk}")
     lines.append("logo_rle_end:")
     lines.append("#endif")
     lines.append("")
     args.out.write_text("\n".join(lines))
-    print(f"wrote {args.out}: portrait {pw}x{ph} (raw {raw_w}x{raw_h} at "
-          f"({raw_x0},{raw_y0})), {len(rle)} RLE bytes")
+    print(
+        f"wrote {args.out}: portrait {pw}x{ph} (raw {raw_w}x{raw_h} at "
+        f"({raw_x0},{raw_y0})), {len(rle)} RLE bytes"
+    )
 
 
 if __name__ == "__main__":

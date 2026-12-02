@@ -12,15 +12,24 @@ import pathlib
 import struct
 import subprocess
 import sys
+
 from PIL import Image
 
 
 def capture_raw(host: str, dev: str, via_host: str | None) -> bytes:
     remote_cmd = f"fbshot {dev} | gzip -1"
     cmd = [
-        "ssh", "-o", "ConnectTimeout=10", "-o", "BatchMode=yes",
-        "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
-        "-o", "LogLevel=ERROR",
+        "ssh",
+        "-o",
+        "ConnectTimeout=10",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "StrictHostKeyChecking=no",
+        "-o",
+        "UserKnownHostsFile=/dev/null",
+        "-o",
+        "LogLevel=ERROR",
     ]
     if via_host:
         cmd.extend(["-J", via_host])
@@ -56,16 +65,33 @@ def decode_fb(raw: bytes, rotate: str) -> Image.Image:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--host", default="root@10.0.0.179",
-                    help="NetBSD SSH target (default: root@10.0.0.179)")
-    ap.add_argument("--via", default=None,
-                    help="Optional jump host (e.g. root@f when using USB 10.55.0.2)")
-    ap.add_argument("--dev", default="/dev/ttyE0",
-                    help="wsdisplay device on target (default: /dev/ttyE0)")
-    ap.add_argument("--rotate", choices=("cw", "ccw", "180", "none"), default="cw",
-                    help="Rotation to apply (default: cw -> portrait 768x1024)")
-    ap.add_argument("-o", "--out", default="fbshot.png",
-                    help="Output PNG path (default: fbshot.png)")
+    ap.add_argument(
+        "--host",
+        default="root@10.0.0.179",
+        help="NetBSD SSH target (default: root@10.0.0.179)",
+    )
+    ap.add_argument(
+        "--via",
+        default=None,
+        help="Optional jump host (e.g. root@f when using USB 10.55.0.2)",
+    )
+    ap.add_argument(
+        "--dev",
+        default="/dev/ttyE0",
+        help="wsdisplay device on target (default: /dev/ttyE0)",
+    )
+    ap.add_argument(
+        "--rotate",
+        choices=("cw", "ccw", "180", "none"),
+        default="cw",
+        help="Rotation to apply (default: cw -> portrait 768x1024)",
+    )
+    ap.add_argument(
+        "-o",
+        "--out",
+        default="fbshot.png",
+        help="Output PNG path (default: fbshot.png)",
+    )
     args = ap.parse_args()
 
     raw = capture_raw(args.host, args.dev, args.via)

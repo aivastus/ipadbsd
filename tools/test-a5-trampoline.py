@@ -6,6 +6,7 @@ Loads the composite payload at 0x80008000 and executes until the kernel entry
 kernel and that r0/r1/r2 survived.  This tests the relocation arithmetic and
 overlap direction without hardware.
 """
+
 import struct
 import sys
 
@@ -86,7 +87,12 @@ def step():
         else:
             reg[rd] = (reg[rd] & 0xFFFF) | (imm << 16)
     elif (insn & 0x0C000000) == 0x04000000:  # ldr/str, immediate
-        P, U, W, L = (insn >> 24) & 1, (insn >> 23) & 1, (insn >> 21) & 1, (insn >> 20) & 1
+        P, U, W, L = (
+            (insn >> 24) & 1,
+            (insn >> 23) & 1,
+            (insn >> 21) & 1,
+            (insn >> 20) & 1,
+        )
         rn, rd, off = (insn >> 16) & 15, (insn >> 12) & 15, insn & 0xFFF
         offset_addr = (reg[rn] + off if U else reg[rn] - off) & 0xFFFFFFFF
         access_addr = offset_addr if P else reg[rn]
@@ -141,7 +147,11 @@ def main():
         history.append((pc, r32(pc)))
         del history[:-12]
         step()
-        if not (0x80008000 <= pc < 0x80008080 or 0x80400000 <= pc < 0x80400080 or pc == ENTRY):
+        if not (
+            0x80008000 <= pc < 0x80008080
+            or 0x80400000 <= pc < 0x80400080
+            or pc == ENTRY
+        ):
             print("left known code ranges, last steps:")
             for hpc, hinsn in history:
                 print(f"  pc={hpc:#010x} insn={hinsn:#010x}")
@@ -149,7 +159,9 @@ def main():
     else:
         raise SystemExit(f"never reached entry; pc={pc:#x}")
     got = bytes(mem[idx(dst) : idx(dst) + length])
-    print(f"payload {len(payload)} bytes; params magic={magic:#x} src={src:#x} dst={dst:#x} len={length}")
+    print(
+        f"payload {len(payload)} bytes; params magic={magic:#x} src={src:#x} dst={dst:#x} len={length}"
+    )
     print("relocated image matches:", got == kernel)
     print(f"entry regs: r0={reg[0]:#x} r1={reg[1]:#x} r2={reg[2]:#x}")
     if got != kernel or (reg[0], reg[1], reg[2]) != (0, 0xFFFFFFFF, DTB):

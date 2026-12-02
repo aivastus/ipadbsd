@@ -35,8 +35,8 @@ DEFAULT_BUNDLE = ROOT / "build/a5/netbsd-a5-bundle.bin"
 DEFAULT_OUT = ROOT / "build/a5/pcless-netbsd"
 
 BUNDLE_BASE = 0x80000000
-LOAD_MAX = 0x3F00000          # iBEC loads at most this much
-HEAP_ROOM = 40 << 20          # of the 48 MiB chunk, the rest is iBEC's
+LOAD_MAX = 0x3F00000  # iBEC loads at most this much
+HEAP_ROOM = 40 << 20  # of the 48 MiB chunk, the rest is iBEC's
 MACHO_END_LIMIT = 0x84000000  # iBEC's own load buffer starts here
 IMG3_HEADER = 20
 SEG_FILEOFF = 0x1000
@@ -108,7 +108,7 @@ def literal_lzss(body: bytes, plain_len: int) -> bytes:
         i += 1
         if flags != 0xFF:
             fail(f"LZSS stream is not all-literal (flag {flags:#x} at {i - 1})")
-        chunk = body[i:i + 8]
+        chunk = body[i : i + 8]
         i += len(chunk)
         out += chunk
     if len(out) < plain_len:
@@ -122,7 +122,8 @@ def verify_macho(image: bytes, bundle: bytes) -> None:
     if len(image) < 28:
         fail("Mach-O image is truncated")
     magic, cputype, cpusub, filetype, ncmds, sizeofcmds, flags = struct.unpack_from(
-        "<IIIIIII", image, 0)
+        "<IIIIIII", image, 0
+    )
     expect(magic, MH_MAGIC, "Mach-O magic")
     expect(cputype, CPU_TYPE_ARM, "Mach-O cputype")
     expect(cpusub, CPU_SUBTYPE_ARM_V7, "Mach-O cpusubtype")
@@ -145,8 +146,17 @@ def verify_macho(image: bytes, bundle: bytes) -> None:
         if cmd == LC_SEGMENT:
             if cmdsize != 56:
                 fail(f"LC_SEGMENT size {cmdsize}, want 56")
-            (segname, vmaddr, vmsize, fileoff, filesize, maxprot, initprot,
-             nsects, segflags) = struct.unpack_from("<16sIIIIIIII", image, off + 8)
+            (
+                segname,
+                vmaddr,
+                vmsize,
+                fileoff,
+                filesize,
+                maxprot,
+                initprot,
+                nsects,
+                segflags,
+            ) = struct.unpack_from("<16sIIIIIIII", image, off + 8)
             seen_segment = True
             seg = (segname, vmaddr, vmsize, fileoff, filesize, maxprot, initprot)
         elif cmd == LC_UNIXTHREAD:
@@ -175,8 +185,10 @@ def verify_macho(image: bytes, bundle: bytes) -> None:
     expect(pc, BUNDLE_BASE, "entry pc")
 
     if vmaddr + vmsize > MACHO_END_LIMIT:
-        fail(f"segment ends at {vmaddr + vmsize:#x}, past iBEC's "
-             f"{MACHO_END_LIMIT:#x} load buffer")
+        fail(
+            f"segment ends at {vmaddr + vmsize:#x}, past iBEC's "
+            f"{MACHO_END_LIMIT:#x} load buffer"
+        )
     ok(f"segment ends at {vmaddr + vmsize:#x}, below {MACHO_END_LIMIT:#x}")
 
     start = fileoff
@@ -194,6 +206,7 @@ def verify_bundle(bundle_path: Path, bundle: bytes) -> None:
         print("  skip bundle manifest checks (no .json beside the bundle)")
         return
     import json
+
     man = json.loads(manifest_path.read_text())
     loader = man["loader"]
     payload = man["payload"]
@@ -208,7 +221,7 @@ def verify_bundle(bundle_path: Path, bundle: bytes) -> None:
     expect(dtb["addr"], 0x82000000, "manifest DTB address")
     if dtb["offset"] + dtb["size"] > len(bundle):
         fail("manifest DTB ends past the bundle")
-    if bundle[dtb["offset"]:dtb["offset"] + 4] != struct.pack(">I", FDT_MAGIC):
+    if bundle[dtb["offset"] : dtb["offset"] + 4] != struct.pack(">I", FDT_MAGIC):
         fail("no FDT magic at the manifest DTB offset")
     ok(f"bundle carries the DTB at {dtb['addr']:#x} ({dtb['size']} bytes)")
 
@@ -232,7 +245,7 @@ def verify(kernelcache: Path, bundle: Path) -> None:
     if atad is None:
         fail("no ATAD payload tag")
     off, total, dlen = atad
-    comp = data[off + 12:off + 12 + dlen]
+    comp = data[off + 12 : off + 12 + dlen]
 
     if len(data) > LOAD_MAX:
         fail(f"{len(data)} bytes, over iBEC's {LOAD_MAX:#x} load limit")
@@ -250,7 +263,7 @@ def verify(kernelcache: Path, bundle: Path) -> None:
         fail(f"{body_len >> 20} MiB body, over the {HEAP_ROOM >> 20} MiB heap room")
     ok(f"body {body_len} bytes inside iBEC's heap room")
 
-    body = comp[COMP_DATA_OFF:COMP_DATA_OFF + body_len]
+    body = comp[COMP_DATA_OFF : COMP_DATA_OFF + body_len]
     image = literal_lzss(body, plain_len)
     expect(zlib.adler32(image) & 0xFFFFFFFF, adler, "adler32 of the Mach-O")
     ok("complzss reconstructs the Mach-O")
@@ -268,13 +281,19 @@ def wrap(args) -> None:
     if not script.exists():
         fail(f"{script} is missing: is {cascadia} a Cascadia checkout?")
 
-    ipsw = Path(args.ipsw).expanduser() if args.ipsw else \
-        cascadia / "iPad2,1_8.4.1_12H321_Restore.ipsw"
+    ipsw = (
+        Path(args.ipsw).expanduser()
+        if args.ipsw
+        else cascadia / "iPad2,1_8.4.1_12H321_Restore.ipsw"
+    )
     if not ipsw.exists():
         fail(f"no IPSW at {ipsw}: pass --ipsw")
 
-    dt = Path(args.devicetree).expanduser() if args.devicetree else \
-        cascadia / "build/k93/firmware-12H321/DeviceTree.k93ap.img3.dec"
+    dt = (
+        Path(args.devicetree).expanduser()
+        if args.devicetree
+        else cascadia / "build/k93/firmware-12H321/DeviceTree.k93ap.img3.dec"
+    )
     if not dt.exists():
         fail(f"no decrypted device tree at {dt}: pass --devicetree")
 
@@ -284,12 +303,18 @@ def wrap(args) -> None:
 
     out = Path(args.out).expanduser()
     cmd = [
-        sys.executable, str(script),
-        "--board", args.board,
-        "--ipsw", str(ipsw),
-        "--bundle", str(bundle),
-        "--devicetree", str(dt),
-        "--out", str(out),
+        sys.executable,
+        str(script),
+        "--board",
+        args.board,
+        "--ipsw",
+        str(ipsw),
+        "--bundle",
+        str(bundle),
+        "--devicetree",
+        str(dt),
+        "--out",
+        str(out),
     ]
     print("wrapping with", " ".join(cmd))
     subprocess.run(cmd, check=True)
@@ -297,26 +322,47 @@ def wrap(args) -> None:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(
-        description=__doc__,
-        formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--bundle", default=str(DEFAULT_BUNDLE),
-                    help=f"built bundle (default {DEFAULT_BUNDLE})")
-    ap.add_argument("--out", default=str(DEFAULT_OUT),
-                    help=f"container output directory (default {DEFAULT_OUT})")
-    ap.add_argument("--cascadia", default=os.environ.get("CASCADIA"),
-                    help="Cascadia checkout holding devices/a5/scripts "
-                         "(default $CASCADIA)")
-    ap.add_argument("--ipsw", default=None,
-                    help="IPSW supplying the container tags "
-                         "(default <cascadia>/iPad2,1_8.4.1_12H321_Restore.ipsw)")
-    ap.add_argument("--devicetree", default=None,
-                    help="plaintext dtre to ship as /devicetree "
-                         "(default <cascadia>/build/k93/firmware-12H321/"
-                         "DeviceTree.k93ap.img3.dec)")
-    ap.add_argument("--board", default="k93", choices=("k93", "p105"),
-                    help="whose IPSW tags to reuse (default k93)")
-    ap.add_argument("--verify-only", action="store_true",
-                    help="do not wrap; only check <out>/kernelcache")
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    ap.add_argument(
+        "--bundle",
+        default=str(DEFAULT_BUNDLE),
+        help=f"built bundle (default {DEFAULT_BUNDLE})",
+    )
+    ap.add_argument(
+        "--out",
+        default=str(DEFAULT_OUT),
+        help=f"container output directory (default {DEFAULT_OUT})",
+    )
+    ap.add_argument(
+        "--cascadia",
+        default=os.environ.get("CASCADIA"),
+        help="Cascadia checkout holding devices/a5/scripts (default $CASCADIA)",
+    )
+    ap.add_argument(
+        "--ipsw",
+        default=None,
+        help="IPSW supplying the container tags "
+        "(default <cascadia>/iPad2,1_8.4.1_12H321_Restore.ipsw)",
+    )
+    ap.add_argument(
+        "--devicetree",
+        default=None,
+        help="plaintext dtre to ship as /devicetree "
+        "(default <cascadia>/build/k93/firmware-12H321/"
+        "DeviceTree.k93ap.img3.dec)",
+    )
+    ap.add_argument(
+        "--board",
+        default="k93",
+        choices=("k93", "p105"),
+        help="whose IPSW tags to reuse (default k93)",
+    )
+    ap.add_argument(
+        "--verify-only",
+        action="store_true",
+        help="do not wrap; only check <out>/kernelcache",
+    )
     a = ap.parse_args(argv)
 
     bundle = Path(a.bundle).expanduser()

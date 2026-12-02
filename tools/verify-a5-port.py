@@ -60,7 +60,7 @@ def parse_manifest(path):
 def repo_path(tree_path):
     for prefix, dest in SHIPPED:
         if tree_path.startswith(prefix):
-            return ROOT / dest / tree_path[len(prefix):]
+            return ROOT / dest / tree_path[len(prefix) :]
     return None
 
 
@@ -68,7 +68,9 @@ def git_head(src):
     try:
         out = subprocess.run(
             ["git", "-C", str(src), "rev-parse", "HEAD"],
-            capture_output=True, text=True, check=True,
+            capture_output=True,
+            text=True,
+            check=True,
         )
         return out.stdout.strip()
     except (OSError, subprocess.CalledProcessError):
@@ -109,9 +111,11 @@ def check_tree(src, upstream, entries, allow_other_base):
                     print(f"UNRECORDED  {rel}")
                     failures += 1
 
-    print(f"{len(entries)} recorded files under {src}: "
-          f"{len(entries) - failures if failures <= len(entries) else 0} ok, "
-          f"{failures} problem(s)")
+    print(
+        f"{len(entries)} recorded files under {src}: "
+        f"{len(entries) - failures if failures <= len(entries) else 0} ok, "
+        f"{failures} problem(s)"
+    )
     return failures
 
 
@@ -131,9 +135,11 @@ def check_repo(entries):
             print(f"DIFF     {path.relative_to(ROOT)} (for {name})")
             failures += 1
 
-    print(f"{shipped} shipped file(s) checked, {patched} patched upstream "
-          f"file(s) covered by tools/patch-apple-a5-net.py: "
-          f"{failures} problem(s)")
+    print(
+        f"{shipped} shipped file(s) checked, {patched} patched upstream "
+        f"file(s) covered by tools/patch-apple-a5-net.py: "
+        f"{failures} problem(s)"
+    )
     return failures
 
 
@@ -143,8 +149,11 @@ def write_hashes(src, entries, manifest):
     updated = 0
     for line in text.splitlines(keepends=True):
         stripped = line.strip()
-        if stripped and not stripped.startswith("#") and \
-                not stripped.startswith("upstream "):
+        if (
+            stripped
+            and not stripped.startswith("#")
+            and not stripped.startswith("upstream ")
+        ):
             name = stripped.split(None, 1)[1]
             path = src / name
             if not path.is_file():
@@ -160,18 +169,33 @@ def write_hashes(src, entries, manifest):
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--src", default="/usr/src/netbsd",
-                    help="NetBSD source tree (default /usr/src/netbsd)")
-    ap.add_argument("--repo", action="store_true",
-                    help="check the tools/ copies here instead of a tree")
-    ap.add_argument("--write", action="store_true",
-                    help="rewrite the manifest hashes from --src")
-    ap.add_argument("--allow-other-base", action="store_true",
-                    help="warn instead of failing when the tree is at another commit")
-    ap.add_argument("--manifest", type=pathlib.Path, default=MANIFEST,
-                    help="manifest to read or write (default: next to this script)")
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    ap.add_argument(
+        "--src",
+        default="/usr/src/netbsd",
+        help="NetBSD source tree (default /usr/src/netbsd)",
+    )
+    ap.add_argument(
+        "--repo",
+        action="store_true",
+        help="check the tools/ copies here instead of a tree",
+    )
+    ap.add_argument(
+        "--write", action="store_true", help="rewrite the manifest hashes from --src"
+    )
+    ap.add_argument(
+        "--allow-other-base",
+        action="store_true",
+        help="warn instead of failing when the tree is at another commit",
+    )
+    ap.add_argument(
+        "--manifest",
+        type=pathlib.Path,
+        default=MANIFEST,
+        help="manifest to read or write (default: next to this script)",
+    )
     args = ap.parse_args()
 
     upstream, entries = parse_manifest(args.manifest)
@@ -184,8 +208,9 @@ def main():
     if args.repo:
         failures = check_repo(entries)
     else:
-        failures = check_tree(pathlib.Path(args.src), upstream, entries,
-                              args.allow_other_base)
+        failures = check_tree(
+            pathlib.Path(args.src), upstream, entries, args.allow_other_base
+        )
     return 1 if failures else 0
 
 

@@ -112,7 +112,7 @@ def patch_initrd_dtb(src, dst, start, end, bootargs=None):
         props = (
             f"\n{indent}linux,initrd-start = <0x{start:x}>;"
             f"\n{indent}linux,initrd-end = <0x{end:x}>;"
-            f"\n{indent}netbsd,boottime = <0x{boottime >> 32:x} 0x{boottime & 0xffffffff:x}>;"
+            f"\n{indent}netbsd,boottime = <0x{boottime >> 32:x} 0x{boottime & 0xFFFFFFFF:x}>;"
             f"\n{indent}rng-seed = [{seed_text}];"
         )
         if bootargs:
@@ -133,13 +133,16 @@ def main():
     parser.add_argument("--kernel", required=True)
     parser.add_argument("--dtb")
     parser.add_argument("--initrd", help="FFS image to embed as the memory-disk root")
-    parser.add_argument("--initrd-addr", type=lambda v: int(v, 0),
-                        default=A5_INITRD_DEFAULT,
-                        help="load address for --initrd (default 0x80500000)")
-    parser.add_argument("--dtb-out",
-                        help="write a copy of --dtb with /chosen initrd properties")
-    parser.add_argument("--bootargs",
-                        help="bootargs for the --dtb-out /chosen node")
+    parser.add_argument(
+        "--initrd-addr",
+        type=lambda v: int(v, 0),
+        default=A5_INITRD_DEFAULT,
+        help="load address for --initrd (default 0x80500000)",
+    )
+    parser.add_argument(
+        "--dtb-out", help="write a copy of --dtb with /chosen initrd properties"
+    )
+    parser.add_argument("--bootargs", help="bootargs for the --dtb-out /chosen node")
     parser.add_argument("--trampoline", help="assembled stub for the 0x80008000 loader")
     parser.add_argument("--dram-base", type=lambda v: int(v, 0), default=A5_DRAM_BASE)
     parser.add_argument("--dtb-addr", type=lambda v: int(v, 0), default=A5_DTB_DEFAULT)
@@ -183,8 +186,13 @@ def main():
         payload = bytearray(KERNEL_OFFSET + image_size)
         payload[: len(tramp)] = tramp
         struct.pack_into(
-            "<IIII", payload, PARAM_OFFSET, PARAM_MAGIC,
-            TRAMP_LOAD + KERNEL_OFFSET, load_address, image_size,
+            "<IIII",
+            payload,
+            PARAM_OFFSET,
+            PARAM_MAGIC,
+            TRAMP_LOAD + KERNEL_OFFSET,
+            load_address,
+            image_size,
         )
         payload[KERNEL_OFFSET:] = image
         payload_load = TRAMP_LOAD
@@ -223,8 +231,9 @@ def main():
             die("--dtb-out requires --dtb")
         if initrd_end is None:
             die("--dtb-out requires --initrd")
-        patch_initrd_dtb(args.dtb, args.dtb_out, args.initrd_addr, initrd_end,
-                         args.bootargs)
+        patch_initrd_dtb(
+            args.dtb, args.dtb_out, args.initrd_addr, initrd_end, args.bootargs
+        )
 
     out = pathlib.Path(args.out)
     out.write_bytes(payload)
@@ -276,13 +285,23 @@ def main():
         "handoff": {
             "load": "copy payload to load_address; branch to load_address (trampoline) "
             "or load_address + entry_offset (plain)",
-            "registers": {"r0": "0", "r1": "0xffffffff", "r2": "physical address of the DTB"},
+            "registers": {
+                "r0": "0",
+                "r1": "0xffffffff",
+                "r2": "physical address of the DTB",
+            },
         },
     }
-    out.with_suffix(out.suffix + ".json").write_text(json.dumps(manifest, indent=2) + "\n")
-    print(f"payload  {out} ({len(payload)} bytes, sha256 {manifest['payload']['sha256']})")
+    out.with_suffix(out.suffix + ".json").write_text(
+        json.dumps(manifest, indent=2) + "\n"
+    )
+    print(
+        f"payload  {out} ({len(payload)} bytes, sha256 {manifest['payload']['sha256']})"
+    )
     print(f"load     {payload_load:#x}  layout {layout}")
-    print(f"kernel   {load_address:#x} entry {entry:#x} offset {entry_offset:#x} ({image_size} bytes)")
+    print(
+        f"kernel   {load_address:#x} entry {entry:#x} offset {entry_offset:#x} ({image_size} bytes)"
+    )
     if initrd is not None:
         print(f"initrd   {args.initrd_addr:#x}-{initrd_end:#x} ({len(initrd)} bytes)")
     if dtb is not None:

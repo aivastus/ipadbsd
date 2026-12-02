@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Extract one section from an ELF32/ELF64 file: elf-section.py NAME FILE OUT."""
+
 import struct
 import sys
+
 
 def main():
     name, path, out = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -16,7 +18,9 @@ def main():
         shoff = struct.unpack_from(end + "I", data, 0x20)[0]
         shentsize, shnum, shstrndx = struct.unpack_from(end + "HHH", data, 0x2E)
         fmt = end + "10I"
-    sections = [struct.unpack_from(fmt, data, shoff + i * shentsize) for i in range(shnum)]
+    sections = [
+        struct.unpack_from(fmt, data, shoff + i * shentsize) for i in range(shnum)
+    ]
     strtab = sections[shstrndx]
     stroff = strtab[4] if not is64 else strtab[4]
     for sec in sections:
@@ -28,6 +32,7 @@ def main():
             print(f"{name}: {size} bytes -> {out}")
             return
     sys.exit(f"section {name} not found")
+
 
 if __name__ == "__main__":
     main()
