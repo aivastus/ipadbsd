@@ -8,8 +8,10 @@
  * keeping the wired pool resident in RAM until kloader sleeps & wakes.
  */
 
+#include <CoreFoundation/CoreFoundation.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <notify.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdint.h>
@@ -23,6 +25,12 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+
+extern kern_return_t IOPMSchedulePowerEvent(CFDateRef time_to_wake,
+    CFStringRef my_id, CFStringRef type);
+
+#define	IOPM_WAKE_DELAY_SEC	6.0
+#define	IOPM_WAKE_RELATIVE	"WakeRelativeToSleep"
 
 extern char **environ;
 
@@ -187,6 +195,17 @@ main(int argc, char **argv)
 		return 1;
 	}
 	free(stub);
+
+	/* Schedule an RTC auto-wake so S2R wakes straight into NetBSD with no Home press. */
+	CFDateRef wake_date = CFDateCreate(kCFAllocatorDefault,
+	    CFAbsoluteTimeGetCurrent() + IOPM_WAKE_DELAY_SEC);
+	if (wake_date != NULL) {
+		kern_return_t wkr = IOPMSchedulePowerEvent(wake_date, NULL,
+		    CFSTR(IOPM_WAKE_RELATIVE));
+		CFRelease(wake_date);
+		printf("Scheduled RTC auto-wake (+%.1fs, kr=%#x)\n",
+		    IOPM_WAKE_DELAY_SEC, wkr);
+	}
 
 	printf("Staged %u mlock'd pages (%zu bytes, sess=%#x); spawning %s %s\n",
 	    npages, pool_len, sess, kloader_path, STAGE_PATH);
