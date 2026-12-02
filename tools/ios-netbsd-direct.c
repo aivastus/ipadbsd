@@ -9,11 +9,13 @@
  */
 
 #include <CoreFoundation/CoreFoundation.h>
+#include <dispatch/dispatch.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <notify.h>
 #include <signal.h>
 #include <spawn.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,7 +31,9 @@
 extern kern_return_t IOPMSchedulePowerEvent(CFDateRef time_to_wake,
     CFStringRef my_id, CFStringRef type);
 
-#define	IOPM_WAKE_DELAY_SEC	6.0
+#define	IOPM_POWER_NOTIFY	"com.apple.powermanagement.systempowerstate"
+#define	IOPM_WAKE_FALLBACK_SEC	12.0
+#define	IOPM_WAKE_ON_SLEEP_SEC	6.0
 #define	IOPM_WAKE_RELATIVE	"WakeRelativeToSleep"
 
 extern char **environ;
@@ -196,16 +200,39 @@ main(int argc, char **argv)
 	}
 	free(stub);
 
-	/* Schedule an RTC auto-wake so S2R wakes straight into NetBSD with no Home press. */
-	CFDateRef wake_date = CFDateCreate(kCFAllocatorDefault,
-	    CFAbsoluteTimeGetCurrent() + IOPM_WAKE_DELAY_SEC);
-	if (wake_date != NULL) {
-		kern_return_t wkr = IOPMSchedulePowerEvent(wake_date, NULL,
-		    CFSTR(IOPM_WAKE_RELATIVE));
-		CFRelease(wake_date);
-		printf("Scheduled RTC auto-wake (+%.1fs, kr=%#x)\n",
-		    IOPM_WAKE_DELAY_SEC, wkr);
+	/*
+	 * Schedule a fallback RTC wake (+12 s) before spawning kloader, and
+	 * also hook kIOPMSystemPowerStateNotify to schedule a tighter (+6 s)
+	 * wake right as iOS enters S2R — reliable even right after an iOS boot.
+	 */
+	{
+		CFDateRef fb = CFDateCreate(kCFAllocatorDefault,
+		    CFAbsoluteTimeGetCurrent() + IOPM_WAKE_FALLBACK_SEC);
+		if (fb != NULL) {
+			kern_return_t wkr = IOPMSchedulePowerEvent(fb, NULL,
+			    CFSTR(IOPM_WAKE_RELATIVE));
+			CFRelease(fb);
+			printf("Scheduled fallback RTC wake (+%.1fs, kr=%#x)\n",
+			    IOPM_WAKE_FALLBACK_SEC, wkr);
+		}
 	}
+	int pm_tok = 0;
+	__block bool pm_armed = false;
+	(void)notify_register_dispatch(IOPM_POWER_NOTIFY, &pm_tok,
+	    dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0),
+	    ^(int t) {
+		(void)t;
+		if (pm_armed)
+			return;
+		pm_armed = true;
+		CFDateRef wd = CFDateCreate(kCFAllocatorDefault,
+		    CFAbsoluteTimeGetCurrent() + IOPM_WAKE_ON_SLEEP_SEC);
+		if (wd != NULL) {
+			(void)IOPMSchedulePowerEvent(wd, NULL,
+			    CFSTR(IOPM_WAKE_RELATIVE));
+			CFRelease(wd);
+		}
+	});
 
 	printf("Staged %u mlock'd pages (%zu bytes, sess=%#x); spawning %s %s\n",
 	    npages, pool_len, sess, kloader_path, STAGE_PATH);
