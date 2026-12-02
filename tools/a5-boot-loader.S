@@ -394,10 +394,16 @@ putc:
 fb_draw_logo:
 	push	{r4-r9, lr}
 
-	@ Fill the full 1024x768 framebuffer with LOGO_BG_COLOR (8 words/iter).
+	@ If a5-xz-stub already filled the framebuffer with LOGO_BG_COLOR and
+	@ drew the identical logo, skip the uncached 3 MiB clear+redraw pause.
 	ldr	r0, =LOADER_FB_BASE
-	ldr	r1, =(1024 * 768 / 8)
 	ldr	r2, =LOGO_BG_COLOR
+	ldr	r3, [r0]
+	cmp	r3, r2
+	beq	.Llogo_done
+
+	@ Fill the full 1024x768 framebuffer with LOGO_BG_COLOR (8 words/iter).
+	ldr	r1, =(1024 * 768 / 8)
 	mov	r3, r2
 	mov	r4, r2
 	mov	r5, r2

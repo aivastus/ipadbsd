@@ -566,8 +566,12 @@ bringup_display(void)
 	    (A5_PMGR_GATE_ON << 4))
 		return;
 
-	/* Clear framebuffer to jet-black and draw NetBSD flag before lighting panel. */
-	memset((void *)(uintptr_t)A5_FB_PA, 0, A5_FB_BYTES);
+	/* Fill framebuffer with LOGO_BG_COLOR and draw NetBSD flag before lighting panel. */
+	{
+		volatile uint32_t *fb = (volatile uint32_t *)(uintptr_t)A5_FB_PA;
+		for (uint32_t i = 0; i < A5_FB_BYTES / 4U; i++)
+			fb[i] = LOGO_BG_COLOR;
+	}
 	draw_boot_logo();
 	__asm volatile("dsb sy" ::: "memory");
 
