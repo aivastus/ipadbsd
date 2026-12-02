@@ -55,6 +55,101 @@ extern void a5_mmu_disable_and_jump(uint32_t entry_addr) __attribute__((noreturn
 #define	A5_WDT_HZ	24000000U
 #define	A5_WDT_SECS	120U
 
+/* Early cold DISP0/MIPI/Pinot + D1946 WLED bring-up constants (K93/K94). */
+#define	A5_FB_PA		0x9f6fc000U
+#define	A5_FB_BYTES		(1024U * 768U * 4U)
+
+#define	A5_GPIO_BASE		0x3fa00000U
+#define	A5_GPIO_LCD_RST		(143U * 4U)
+#define	A5_GPIO_LCD_LDO		(145U * 4U)
+#define	A5_GPIO_OUT_LOW		0x00000602U
+#define	A5_GPIO_OUT_HIGH	0x00000603U
+
+#define	A5_PMGR_BASE		0x3f100000U
+#define	A5_PMGR_VCLK0		0x0060U
+#define	A5_PMGR_VCLK0_1024X768	0xa000000fU
+#define	A5_PMGR_GATE_TARGET	0x0000000fU
+#define	A5_PMGR_GATE_ACTUAL	0x000000f0U
+#define	A5_PMGR_GATE_AUTO	0x00000100U
+#define	A5_PMGR_GATE_ON		0x0000000fU
+
+#define	A5_DPHY_BASE		0x3f110000U
+#define	A5_DPHY_CTRL_K93	0x88000202U
+
+#define	A5_MIPI_BASE		0x39500000U
+#define	DSIM_STATUS		0x0000U
+#define	DSIM_SWRST		0x0004U
+#define	DSIM_CLKCTRL		0x0008U
+#define	DSIM_TIMEOUT		0x000cU
+#define	DSIM_CONFIG		0x0010U
+#define	DSIM_ESCMODE		0x0014U
+#define	DSIM_MDRESOL		0x0018U
+#define	DSIM_MVPORCH		0x001cU
+#define	DSIM_MHPORCH		0x0020U
+#define	DSIM_MSYNC		0x0024U
+#define	DSIM_SDRESOL		0x0028U
+#define	DSIM_INTMSK		0x0030U
+#define	DSIM_PKTHDR		0x0034U
+#define	DSIM_FIFOTHLD		0x0040U
+#define	DSIM_FIFOCTRL		0x0044U
+#define	DSIM_MEMACCHR		0x0048U
+#define	DSIM_PLLCTRL		0x004cU
+#define	DSIM_PLLTMR		0x0050U
+#define	DSIM_MISC		0x007cU
+
+#define	DSIM_STATUS_STOP_ALL	0x0000010fU
+#define	DSIM_STATUS_ULPS_ALL	0x000002f0U
+#define	DSIM_STATUS_HS_CLK_RDY	0x00000400U
+#define	DSIM_STATUS_PLL_STABLE	0x00100000U
+#define	DSIM_FIFO_SFR_EMPTY	0x00500000U
+#define	DSIM_FIFO_INIT_ALL	0x0000001fU
+#define	DSIM_CLKCTRL_HS_REQ	0x80000000U
+#define	DSIM_MDRESOL_STANDBY	0x80000000U
+#define	DSIM_ESC_CMD_LPDT	0x00000080U
+#define	DSIM_ESC_ULPS_ENTER	0x0000000aU
+#define	DSIM_ESC_ULPS_EXIT	0x00000005U
+#define	DSIM_ESC_FORCE_STOP	0x00100000U
+#define	DSIM_DCS_SHORT_WRITE	0x05U
+#define	DSIM_DCS_SLPOUT		0x11U
+#define	DSIM_DCS_DISPON		0x29U
+
+#define	A5_ADBE_BASE		0x3a100000U
+#define	A5_CLCD_BASE		0x3a104000U
+#define	CLCD_L0_CTRL		0x0040U
+#define	CLCD_L0_BASE		0x0044U
+#define	CLCD_L0_STRIDE		0x0048U
+#define	CLCD_L0_SIZE		0x0050U
+#define	CLCD_L0_DISP_SIZE	0x0058U
+#define	CLCD_L0_FMT		0x005cU
+#define	CLCD_L0_WIN_SIZE	0x0070U
+#define	CLCD_L0_SCALE_X		0x0088U
+#define	CLCD_L0_SCALE_Y		0x008cU
+#define	CLCD_POWER_GATED	0x000000f0U
+
+#define	A5_DPL0_BASE		0x39200000U
+#define	DPL_GAMMA_EN		0x002cU
+#define	DPL_GAMMA_CTRL		0x0034U
+#define	DPL_GAMMA_DATA		0x0038U
+#define	DPL_ENABLE		0x0050U
+
+#define	A5_LVDS_BASE		0x39300000U
+#define	A5_LVDS_CTRL		0x0000U
+#define	A5_LVDS_CFG		0x0004U
+
+#define	A5_I2C0_BASE		0x33200000U
+#define	A5_I2C_MTXFIFO		0x00U
+#define	A5_I2C_RESET		0x10U
+#define	A5_I2C_SMSTA		0x14U
+#define	A5_I2C_IRQMASK		0x18U
+#define	A5_I2C_CTL		0x1cU
+#define	A5_I2C_FILTER		0x38U
+#define	A5_PMU_ADDR		0x3cU
+#define	D1946_WLED_BRIGHT_HI	0xd0U
+#define	D1946_WLED_BRIGHT_LO	0xd1U
+#define	D1946_WLED_EN		0xd2U
+#define	D1946_WLED_CTRL		0xd3U
+#define	D1946_WLED_DEFAULT	1536U	/* 0x600 (75% DAC) */
+
 static uintptr_t heap_cur = HEAP_BASE;
 static uint32_t page_pa[SG_MAX_PAGES];
 static uint8_t page_seen[SG_MAX_PAGES / 8U];
@@ -287,6 +382,307 @@ gather_sg_pages(void)
 	return dst;
 }
 
+static inline uint32_t
+mmio_r(uint32_t base, uint32_t off)
+{
+	return *(volatile uint32_t *)(uintptr_t)(base + off);
+}
+
+static inline void
+mmio_w(uint32_t base, uint32_t off, uint32_t val)
+{
+	*(volatile uint32_t *)(uintptr_t)(base + off) = val;
+}
+
+static void
+delay_us(uint32_t us)
+{
+	uint32_t start = A5_WDT_CLR;
+	uint32_t ticks = us * (A5_WDT_HZ / 1000000U);
+	uint32_t limit = (us < (UINT32_MAX / 500U)) ? (us * 500U) : UINT32_MAX;
+
+	while ((uint32_t)(A5_WDT_CLR - start) < ticks && limit-- != 0)
+		__asm volatile("nop");
+}
+
+static int
+pmgr_ungate(uint32_t off)
+{
+	const uint32_t on_mask = A5_PMGR_GATE_ACTUAL | A5_PMGR_GATE_TARGET;
+	const uint32_t on_want = (A5_PMGR_GATE_ON << 4) | A5_PMGR_GATE_ON;
+	uint32_t val = mmio_r(A5_PMGR_BASE, off);
+
+	if (val == 0xffffffffU)
+		return -1;
+	if ((val & (on_mask | A5_PMGR_GATE_AUTO)) == on_want)
+		return 0;
+
+	mmio_w(A5_PMGR_BASE, off,
+	    (val & ~(A5_PMGR_GATE_TARGET | A5_PMGR_GATE_AUTO)) |
+	    A5_PMGR_GATE_ON);
+	__asm volatile("dsb sy" ::: "memory");
+
+	for (int i = 0; i < 1000; i++) {
+		val = mmio_r(A5_PMGR_BASE, off);
+		if (val == 0xffffffffU)
+			return -1;
+		if ((val & on_mask) == on_want)
+			return 0;
+		delay_us(10);
+	}
+	return -1;
+}
+
+static int
+dsim_poll(uint32_t off, uint32_t mask, uint32_t want)
+{
+	for (int i = 0; i < 5000; i++) {
+		uint32_t val = mmio_r(A5_MIPI_BASE, off);
+		if (val == 0xffffffffU)
+			return -1;
+		if ((val & mask) == want)
+			return 0;
+		delay_us(10);
+	}
+	return -1;
+}
+
+static int
+dsim_dcs_write(uint8_t cmd)
+{
+	mmio_w(A5_MIPI_BASE, DSIM_PKTHDR,
+	    DSIM_DCS_SHORT_WRITE | ((uint32_t)cmd << 8));
+	__asm volatile("dsb sy" ::: "memory");
+	delay_us(20);
+	return dsim_poll(DSIM_FIFOCTRL,
+	    DSIM_FIFO_SFR_EMPTY, DSIM_FIFO_SFR_EMPTY);
+}
+
+static int
+pmu_write_reg(uint8_t reg, uint8_t value)
+{
+	uint32_t v;
+
+	mmio_w(A5_I2C0_BASE, A5_I2C_CTL, 0x0000070fU);
+	mmio_w(A5_I2C0_BASE, A5_I2C_SMSTA, 0x08a00040U);
+	mmio_w(A5_I2C0_BASE, A5_I2C_IRQMASK, 0);
+	mmio_w(A5_I2C0_BASE, A5_I2C_RESET, 0x80000000U);
+	__asm volatile("dsb sy" ::: "memory");
+	delay_us(10);
+	v = mmio_r(A5_I2C0_BASE, A5_I2C_FILTER);
+	mmio_w(A5_I2C0_BASE, A5_I2C_FILTER, v | 0x00000200U);
+
+	mmio_w(A5_I2C0_BASE, A5_I2C_MTXFIFO, 0x00000100U | (A5_PMU_ADDR << 1));
+	mmio_w(A5_I2C0_BASE, A5_I2C_MTXFIFO, reg);
+	mmio_w(A5_I2C0_BASE, A5_I2C_MTXFIFO, 0x00000200U | value);
+	__asm volatile("dsb sy" ::: "memory");
+	delay_us(2000);
+	return (mmio_r(A5_I2C0_BASE, A5_I2C_SMSTA) & 0x00800040U) ? -1 : 0;
+}
+
+/*
+ * Bring up DISP0/MIPI-DSIM/Pinot + D1946 WLED early (before XZ decompression
+ * and a5-boot-loader.S) so the NetBSD flag and every dmesg line from line 1
+ * are visible on screen with zero stale pixels.  Falls back silently to
+ * NetBSD's apple_clcd.c if any step times out.
+ */
+static void
+bringup_display(void)
+{
+	static const uint32_t disp_gates[] = {
+		0x1044U, 0x1054U, 0x105cU, 0x1060U, 0x1064U,
+	};
+	static const struct { uint32_t off, val; } adbe_regs[] = {
+		{ 0x101cU, 0x00715112U }, { 0x102cU, 0x00000081U },
+		{ 0x1030U, 0x04000300U }, { 0x1034U, 0x00000177U },
+		{ 0x1038U, 0x00000100U }, { 0x1040U, 0x00000400U },
+		{ 0x104cU, 0x04000110U }, { 0x1058U, 0x0000001fU },
+		{ 0x2040U, 0xffff0202U }, { 0x2044U, 0xffff0000U },
+		{ 0x2048U, 0xffff0000U }, { 0x2058U, 0x00000400U },
+		{ 0x205cU, 0x018001f0U }, { 0x2060U, 0x00000100U },
+		{ 0x2064U, 0xbff00000U }, { 0x2068U, 0x00001000U },
+		{ 0x2078U, 0x00001000U }, { 0x2088U, 0x00001000U },
+		{ 0x3020U, 0x000007c0U }, { 0x3024U, 0x00000600U },
+		{ 0x3028U, 0x00000600U }, { 0x30a4U, 0xffffffffU },
+		{ 0x505cU, 0x00000100U },
+		{ 0x1018U, 0x00000301U }, { 0x105cU, 0x00400001U },
+	};
+	static const struct { uint32_t off, val; } dpl0_regs[] = {
+		{ 0x0000U, 0x00000004U }, { 0x0004U, 0x00000003U },
+		{ 0x0010U, 0x00030010U }, { 0x0014U, 0x80000001U },
+		{ 0x0018U, 0x00020408U }, { 0x0030U, 0x00000001U },
+		{ 0x0058U, 0x0090240bU }, { 0x005cU, 0x00848486U },
+		{ 0x0060U, 0x03ff02ffU }, { 0x0068U, 0x00000000U },
+		{ 0x0070U, 0x000a0889U }, { 0x0074U, 0x0000008dU },
+		{ 0x0078U, 0x0000000aU }, { 0x007cU, 0x00008000U },
+		{ 0x008cU, 0x0fff0fffU }, { 0x0090U, 0x0fff0000U },
+		{ DPL_ENABLE, 0x00000001U },
+	};
+	uint32_t midr;
+
+	__asm volatile("mrc p15, 0, %0, c0, c0, 0" : "=r"(midr));
+	if (((midr >> 4) & 0xfffU) != 0xc09U)
+		return;
+	if ((mmio_r(A5_PMGR_BASE, 0x1054U) & A5_PMGR_GATE_ACTUAL) ==
+	    (A5_PMGR_GATE_ON << 4))
+		return;
+
+	/* Clear framebuffer to jet-black before lighting panel. */
+	memset((void *)(uintptr_t)A5_FB_PA, 0, A5_FB_BYTES);
+	__asm volatile("dsb sy" ::: "memory");
+
+	/* 1. Power LCD LDO high while holding LCD_RST low. */
+	mmio_w(A5_GPIO_BASE, A5_GPIO_LCD_RST, A5_GPIO_OUT_LOW);
+	mmio_w(A5_GPIO_BASE, A5_GPIO_LCD_LDO, A5_GPIO_OUT_HIGH);
+	__asm volatile("dsb sy" ::: "memory");
+	delay_us(15000);
+
+	/* 2. Configure VCLK0 and ungate HPERF-RT + DISP0 domains. */
+	mmio_w(A5_PMGR_BASE, A5_PMGR_VCLK0, A5_PMGR_VCLK0_1024X768);
+	__asm volatile("dsb sy" ::: "memory");
+	for (uint32_t i = 0; i < sizeof(disp_gates) / sizeof(disp_gates[0]); i++) {
+		if (pmgr_ungate(disp_gates[i]) != 0)
+			return;
+	}
+	delay_us(1000);
+
+	/* 3. Power up MIPI D-PHY. */
+	mmio_w(A5_DPHY_BASE, 0, A5_DPHY_CTRL_K93);
+	__asm volatile("dsb sy" ::: "memory");
+	delay_us(2000);
+
+	/* 4. Initialize Samsung MIPI-DSIM + D-PHY ULPS lane calibration. */
+	mmio_w(A5_MIPI_BASE, DSIM_CLKCTRL, 0x1bf80004U);
+	mmio_w(A5_MIPI_BASE, DSIM_PLLCTRL, 0x06000000U);
+	mmio_w(A5_MIPI_BASE, DSIM_PLLTMR, 0xffffffffU);
+	mmio_w(A5_MIPI_BASE, DSIM_MEMACCHR, 0x00004040U);
+	mmio_w(A5_MIPI_BASE, DSIM_MISC, 0x00010017U);
+	mmio_w(A5_MIPI_BASE, DSIM_SWRST, 1);
+	__asm volatile("dsb sy" ::: "memory");
+	delay_us(1000);
+	mmio_w(A5_MIPI_BASE, DSIM_SWRST, 0);
+	__asm volatile("dsb sy" ::: "memory");
+	if (dsim_poll(DSIM_STATUS, DSIM_STATUS_PLL_STABLE,
+	    DSIM_STATUS_PLL_STABLE) != 0)
+		return;
+
+	mmio_w(A5_MIPI_BASE, DSIM_MDRESOL, 0x03000400U);
+	mmio_w(A5_MIPI_BASE, DSIM_MVPORCH, 0xd00a000aU);
+	mmio_w(A5_MIPI_BASE, DSIM_MHPORCH, 0x000f000eU);
+	mmio_w(A5_MIPI_BASE, DSIM_MSYNC, 0x03000001U);
+	mmio_w(A5_MIPI_BASE, DSIM_SDRESOL, 0x0000000aU);
+	mmio_w(A5_MIPI_BASE, DSIM_TIMEOUT, 0x00ffffffU);
+	mmio_w(A5_MIPI_BASE, DSIM_INTMSK, 0xb337ffffU);
+	mmio_w(A5_MIPI_BASE, DSIM_CONFIG, 0x0780507fU);
+	mmio_w(A5_MIPI_BASE, DSIM_FIFOCTRL, DSIM_FIFO_INIT_ALL);
+	mmio_w(A5_MIPI_BASE, DSIM_FIFOTHLD, 0x000001ffU);
+	__asm volatile("dsb sy" ::: "memory");
+
+	mmio_w(A5_MIPI_BASE, DSIM_ESCMODE,
+	    DSIM_ESC_FORCE_STOP | DSIM_ESC_CMD_LPDT);
+	__asm volatile("dsb sy" ::: "memory");
+	delay_us(1000);
+	mmio_w(A5_MIPI_BASE, DSIM_ESCMODE, DSIM_ESC_CMD_LPDT);
+	__asm volatile("dsb sy" ::: "memory");
+	if (dsim_poll(DSIM_STATUS, DSIM_STATUS_STOP_ALL,
+	    DSIM_STATUS_STOP_ALL) != 0)
+		return;
+
+	mmio_w(A5_MIPI_BASE, DSIM_ESCMODE,
+	    DSIM_ESC_CMD_LPDT | DSIM_ESC_ULPS_ENTER);
+	__asm volatile("dsb sy" ::: "memory");
+	if (dsim_poll(DSIM_STATUS, DSIM_STATUS_ULPS_ALL,
+	    DSIM_STATUS_ULPS_ALL) != 0)
+		return;
+
+	mmio_w(A5_MIPI_BASE, DSIM_ESCMODE,
+	    DSIM_ESC_CMD_LPDT | DSIM_ESC_ULPS_ENTER | DSIM_ESC_ULPS_EXIT);
+	__asm volatile("dsb sy" ::: "memory");
+	if (dsim_poll(DSIM_STATUS, DSIM_STATUS_ULPS_ALL, 0) != 0)
+		return;
+
+	mmio_w(A5_MIPI_BASE, DSIM_ESCMODE,
+	    DSIM_ESC_CMD_LPDT | DSIM_ESC_ULPS_ENTER);
+	__asm volatile("dsb sy" ::: "memory");
+	delay_us(1000);
+	mmio_w(A5_MIPI_BASE, DSIM_ESCMODE, DSIM_ESC_CMD_LPDT);
+	__asm volatile("dsb sy" ::: "memory");
+	if (dsim_poll(DSIM_STATUS, DSIM_STATUS_STOP_ALL,
+	    DSIM_STATUS_STOP_ALL) != 0)
+		return;
+
+	/* 5. Release LCD_RST high and wait 7 ms for Pinot TCON startup. */
+	mmio_w(A5_GPIO_BASE, A5_GPIO_LCD_RST, A5_GPIO_OUT_HIGH);
+	__asm volatile("dsb sy" ::: "memory");
+	delay_us(7000);
+
+	/* 6. Pinot SLPOUT -> enable MIPI HS clock -> wait 120 ms. */
+	if (dsim_dcs_write(DSIM_DCS_SLPOUT) != 0)
+		return;
+	delay_us(12);
+	mmio_w(A5_MIPI_BASE, DSIM_CLKCTRL, 0x1bf80004U | DSIM_CLKCTRL_HS_REQ);
+	__asm volatile("dsb sy" ::: "memory");
+	if (dsim_poll(DSIM_STATUS, DSIM_STATUS_HS_CLK_RDY,
+	    DSIM_STATUS_HS_CLK_RDY) != 0)
+		return;
+	delay_us(120000);
+
+	/* 7. Program ADBE, CLCD layer 0, DPL0 (+ linear RGB gamma), and LVDS. */
+	for (uint32_t i = 0; i < sizeof(adbe_regs) / sizeof(adbe_regs[0]); i++)
+		mmio_w(A5_ADBE_BASE, adbe_regs[i].off, adbe_regs[i].val);
+	mmio_w(A5_CLCD_BASE, CLCD_L0_BASE, A5_FB_PA);
+	mmio_w(A5_CLCD_BASE, CLCD_L0_STRIDE, 0x00001000U);
+	mmio_w(A5_CLCD_BASE, CLCD_L0_SIZE, 0x04000300U);
+	mmio_w(A5_CLCD_BASE, CLCD_L0_DISP_SIZE, 0x04000300U);
+	mmio_w(A5_CLCD_BASE, CLCD_L0_FMT, 1U);
+	mmio_w(A5_CLCD_BASE, CLCD_L0_WIN_SIZE, 0x04000300U);
+	mmio_w(A5_CLCD_BASE, CLCD_L0_SCALE_X, 0x00100000U);
+	mmio_w(A5_CLCD_BASE, CLCD_L0_SCALE_Y, 0x00100000U);
+	mmio_w(A5_CLCD_BASE, CLCD_L0_CTRL, 1U);
+	mmio_w(A5_ADBE_BASE, 0x1018U, 0x00000301U);
+	mmio_w(A5_ADBE_BASE, 0x105cU, 0x00400001U);
+	__asm volatile("dsb sy" ::: "memory");
+
+	for (uint32_t i = 0; i < sizeof(dpl0_regs) / sizeof(dpl0_regs[0]); i++)
+		mmio_w(A5_DPL0_BASE, dpl0_regs[i].off, dpl0_regs[i].val);
+	for (uint32_t ch = 4U; ch <= 6U; ch++) {
+		mmio_w(A5_DPL0_BASE, DPL_GAMMA_CTRL, 0x00010000U | (ch << 12));
+		for (uint32_t i = 0; i < 256U; i++) {
+			uint32_t cur = (i << 2) | (i >> 6);
+			uint32_t j = (i < 255U) ? (i + 1U) : 255U;
+			uint32_t nxt = (j << 2) | (j >> 6);
+			mmio_w(A5_DPL0_BASE, DPL_GAMMA_DATA,
+			    0x80000000U | (cur << 10) | nxt);
+		}
+		mmio_w(A5_DPL0_BASE, DPL_GAMMA_CTRL, 0);
+	}
+	mmio_w(A5_DPL0_BASE, DPL_GAMMA_EN, 1U);
+	__asm volatile("dsb sy" ::: "memory");
+
+	mmio_w(A5_LVDS_BASE, A5_LVDS_CFG, 0x00000042U);
+	mmio_w(A5_LVDS_BASE, A5_LVDS_CTRL, 1U);
+	__asm volatile("dsb sy" ::: "memory");
+
+	/* 8. Pinot DISPON -> enable MIPI-DSIM video -> D1946 WLED 1536/2047. */
+	if (dsim_dcs_write(DSIM_DCS_DISPON) != 0) {
+		mmio_w(A5_LVDS_BASE, A5_LVDS_CTRL, 0);
+		mmio_w(A5_DPL0_BASE, DPL_ENABLE, 0);
+		mmio_w(A5_CLCD_BASE, CLCD_L0_CTRL, 0);
+		__asm volatile("dsb sy" ::: "memory");
+		return;
+	}
+	mmio_w(A5_MIPI_BASE, DSIM_MDRESOL, 0x03000400U | DSIM_MDRESOL_STANDBY);
+	__asm volatile("dsb sy" ::: "memory");
+	delay_us(20000);
+
+	if (pmu_write_reg(D1946_WLED_BRIGHT_HI,
+	    (uint8_t)((D1946_WLED_DEFAULT >> 3) & 0xffU)) == 0 &&
+	    pmu_write_reg(D1946_WLED_BRIGHT_LO,
+	    (uint8_t)(D1946_WLED_DEFAULT & 0x07U)) == 0 &&
+	    pmu_write_reg(D1946_WLED_CTRL, 0x14U) == 0)
+		(void)pmu_write_reg(D1946_WLED_EN, 0x3fU);
+}
+
 void
 a5_xz_main(void)
 {
@@ -306,6 +702,8 @@ a5_xz_main(void)
 	} else {
 		in_buf = _payload_start;
 	}
+
+	bringup_display();
 
 	xz_crc32_init();
 	dec = xz_dec_init(XZ_SINGLE, 0);

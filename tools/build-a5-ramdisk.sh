@@ -450,6 +450,8 @@ mknod "$R/dev/sysmon" c 101 1
 chmod 600 "$R/dev/watchdog" "$R/dev/sysmon"
 # USB CDC-ACM interactive TTY (apple_a5_udc registers char major 113).
 mknod "$R/dev/ttyU0" c 113 0
+mknod "$R/dev/ttyE0" c 60 0
+mknod "$R/dev/ttyEcfg" c 60 255
 chmod 600 "$R/dev/ttyU0"
 # Cloning BPF (char major 32) and entropy devices (char major 52) for wpa_supplicant.
 mknod "$R/dev/bpf" c 32 0

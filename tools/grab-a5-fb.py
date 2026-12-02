@@ -17,16 +17,14 @@ from PIL import Image
 
 def capture_raw(host: str, dev: str, via_host: str | None) -> bytes:
     remote_cmd = f"fbshot {dev} | gzip -1"
+    cmd = [
+        "ssh", "-o", "ConnectTimeout=10", "-o", "BatchMode=yes",
+        "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+        "-o", "LogLevel=ERROR",
+    ]
     if via_host:
-        cmd = [
-            "ssh", "-o", "ConnectTimeout=10", "-o", "BatchMode=yes",
-            via_host, f"ssh -o ConnectTimeout=10 -o BatchMode=yes {host} '{remote_cmd}'",
-        ]
-    else:
-        cmd = [
-            "ssh", "-o", "ConnectTimeout=10", "-o", "BatchMode=yes",
-            host, remote_cmd,
-        ]
+        cmd.extend(["-J", via_host])
+    cmd.extend([host, remote_cmd])
     proc = subprocess.run(cmd, capture_output=True)
     if proc.returncode != 0:
         sys.stderr.write(proc.stderr.decode("utf-8", "replace"))
