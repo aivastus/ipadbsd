@@ -40,8 +40,9 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #define	D1946_WLED_BRIGHT_HI	0xd0U
 #define	D1946_WLED_BRIGHT_LO	0xd1U
 #define	D1946_WLED_EN		0xd2U
-#define	D1946_WLED_ALL_STRINGS	0x3fU
-#define	D1946_WLED_MAX_LEVEL	2047
+#define	D1946_WLED_ALL_STRINGS		0x3fU
+#define	D1946_WLED_DEFAULT_LEVEL	1536	/* 0x600 (75% DAC) */
+#define	D1946_WLED_MAX_LEVEL		2047
 
 static const struct device_compatible_entry compat_data[] = {
 	{ .compat = "apple,s5l8940x-clcd" },
@@ -194,6 +195,9 @@ apple_clcd_attach(device_t parent, device_t self, void *aux)
 	}
 
 	if (apple_clcd_backlight_read(&bl_level) == 0) {
+		if (cur != CLCD_POWER_GATED &&
+		    apple_clcd_backlight_write(D1946_WLED_DEFAULT_LEVEL) == 0)
+			bl_level = D1946_WLED_DEFAULT_LEVEL;
 		aprint_normal_dev(self, "D1946 WLED backlight level %d/%d\n",
 		    bl_level, D1946_WLED_MAX_LEVEL);
 		if (sysctl_createv(NULL, 0, NULL, &node, CTLFLAG_PERMANENT,
