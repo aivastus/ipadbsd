@@ -294,3 +294,9 @@ a5_mmu_disable_and_jump:
 	mov	r1, #0
 	mov	r2, #0
 	bx	r10
+
+	.section .rodata, "a", %progbits
+	.global logo_palette
+	.global logo_rle
+	.global logo_rle_end
+#include "a5-boot-logo.inc"

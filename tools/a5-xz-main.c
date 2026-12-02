@@ -16,6 +16,14 @@
 #include <stdint.h>
 #include "xz-embedded/xz_config.h"
 
+#define LOGO_DEFS
+#include "a5-boot-logo.inc"
+#undef LOGO_DEFS
+
+extern const uint32_t logo_palette[16];
+extern const uint8_t logo_rle[];
+extern const uint8_t logo_rle_end[];
+
 struct a5_xz_header {
 	uint32_t compressed_size;
 	uint32_t uncompressed_size;
@@ -480,6 +488,37 @@ pmu_write_reg(uint8_t reg, uint8_t value)
 	return (mmio_r(A5_I2C0_BASE, A5_I2C_SMSTA) & 0x00800040U) ? -1 : 0;
 }
 
+static void
+draw_boot_logo(void)
+{
+	const uint8_t *p = logo_rle;
+	uint32_t rx = 0, ry = 0;
+
+	while (p < logo_rle_end && ry < LOGO_RAW_H) {
+		uint8_t b = *p++;
+		uint32_t color = logo_palette[b & 0xfU];
+		uint32_t run;
+
+		if (b < 0x80U) {
+			run = ((b >> 4) & 7U) + 1U;
+		} else {
+			if (p >= logo_rle_end)
+				break;
+			run = *p++;
+		}
+		while (run-- > 0 && ry < LOGO_RAW_H) {
+			volatile uint32_t *fb = (volatile uint32_t *)(uintptr_t)
+			    (A5_FB_PA + ((LOGO_RAW_Y0 + ry) * 1024U +
+			    (LOGO_RAW_X0 + rx)) * 4U);
+			*fb = color;
+			if (++rx == LOGO_RAW_W) {
+				rx = 0;
+				ry++;
+			}
+		}
+	}
+}
+
 /*
  * Bring up DISP0/MIPI-DSIM/Pinot + D1946 WLED early (before XZ decompression
  * and a5-boot-loader.S) so the NetBSD flag and every dmesg line from line 1
@@ -527,8 +566,9 @@ bringup_display(void)
 	    (A5_PMGR_GATE_ON << 4))
 		return;
 
-	/* Clear framebuffer to jet-black before lighting panel. */
+	/* Clear framebuffer to jet-black and draw NetBSD flag before lighting panel. */
 	memset((void *)(uintptr_t)A5_FB_PA, 0, A5_FB_BYTES);
+	draw_boot_logo();
 	__asm volatile("dsb sy" ::: "memory");
 
 	/* 1. Power LCD LDO high while holding LCD_RST low. */
