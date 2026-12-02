@@ -1,0 +1,20 @@
+# Formatting and linting for the tooling scripts.
+#
+#   uvx pre-commit install        # or: pipx install pre-commit && pre-commit install
+#
+# Ruff settings live in pyproject.toml.  The C sources stay hand-formatted in
+# the NetBSD style (tab-aligned #defines); clang-format rewrites those, so no C
+# formatter is enforced.
+repos:
+  - repo: local
+    hooks:
+      - id: ruff-check
+        name: ruff check
+        entry: ruff check --fix
+        language: system
+        types: [python]
+      - id: ruff-format
+        name: ruff format
+        entry: ruff format
+        language: system
+        types: [python]
