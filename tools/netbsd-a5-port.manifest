@@ -1,0 +1,50 @@
+# NetBSD A5 port snapshot -- the state of the port as built and booted on d13.
+#
+# The port is data in this repository, not a fork:
+#   tools/apple_*.c, tools/apple_a5_*.[cSh], tools/*.h
+#                              -> sys/arch/arm/apple/  (shipped by build-a5-ramdisk.sh)
+#   tools/conf/*               -> sys/arch/evbarm/conf/
+#   tools/dts/*                -> sys/arch/evbarm/dts/
+#   tools/patch-apple-a5-net.py-> the 12 upstream files listed at the end
+#
+# Every hash below is of the file as it exists in the built tree, i.e. after the
+# patcher has run.  tools/verify-a5-port.py checks them.
+
+upstream b48e4fe986a501472d677fd79c0feaf04f1c7f19
+
+# New drivers and platform glue
+8099ba74ab918b0ac6a19aef1229c873d57fdc9884d3d8e5701a4bc6e7b9b496  sys/arch/arm/apple/apple_a5_clk.c
+2ea98dc5ab885df3cdf18d729fb3d22867fc13fbf1c196f1ab536db3b609b12a  sys/arch/arm/apple/apple_a5_cpufreq.c
+8a560dd6538df337fc7f024808b2f92bc63baae84dc6fb847f8b2ae51e4c4c0f  sys/arch/arm/apple/apple_a5_intr.c
+0c2cc3d7c6afd55f0412900ab54c54b3b66964d0283499a9f0266b2cc6129128  sys/arch/arm/apple/apple_a5_l2cc.c
+49a42326f882d475892bf0b1451ecc123d0148e26ef68c1c1958aa7adeaf1bc8  sys/arch/arm/apple/apple_a5_mpstart.S
+a9710e9820ac0b6ddcdcad1cb06875b14162ee14dfe2c44162f1394507d3f850  sys/arch/arm/apple/apple_a5_platform.c
+d0ab198ce56e2c5573dface6b54d35e5fa670060d7d8b98fdd7357049ba40b6c  sys/arch/arm/apple/apple_a5_pmu.h
+9f8e80636338e445812a8856631a72016333b67da77b092a8172605af74dad1e  sys/arch/arm/apple/apple_a5_rtc.c
+e314e364de75964c3569ab9c196cee557ab84e4a26d972ae3f80012dfe364ed9  sys/arch/arm/apple/apple_a5_sdhc.c
+6871cafa0ac682f32f5a826f7ed51716f6e0eb0ac9dcefa054c1a3bab3f41c6c  sys/arch/arm/apple/apple_a5_udc.c
+bb26a485a8c529f89d1b2ebdf9dfd2cdbcb10c6239548e32663cea9973e84e05  sys/arch/arm/apple/apple_a5_wdog.c
+05359c3b84600ae984d1a5689baae994b3e233a40f22dfea06f7c5f99e9caaf5  sys/arch/arm/apple/apple_clcd.c
+d8f6fd4de677e746817be63c83d4170ac1ef8c999602a7bb806e979eb904c627  sys/arch/arm/apple/apple_intc.c
+
+# Kernel config
+3da647b629bdd9e5b10a5ffc648d842e8790a03dad1773ebe79a879715932c41  sys/arch/evbarm/conf/APPLE_A5
+c1c6bf3d6e2c33e107a250c09c8d8d422c766ec2d72907c9c1cb865fffd617ef  sys/arch/evbarm/conf/files.apple_a5_boot
+fc64d97778bf634c73314e3a42d2dc2cf3dc3f1f5a293d300e2db646aa44147e  sys/arch/evbarm/conf/std.apple_a5
+
+# Device tree
+0dbfca96e47353173384dd5278b63eaa4e35263a245d3eceafb3ad75d17d9e34  sys/arch/evbarm/dts/apple-s5l8940x-ipad2.dts
+
+# Upstream files modified by tools/patch-apple-a5-net.py
+177dab3e9fcffeb381a8e956671095cd785a51c363a74d38ed20649a48ac95f8  sys/dev/sdmmc/sdhcvar.h
+710b16163294e7a32d1bbd5c8f7f0afeeac1c92ff58f08121b8c123fad82b71c  sys/dev/sdmmc/sdhc.c
+643e47124dde45f52dcc2de60ffe992d50158aa2ec88a7bc3d7731501294f7b2  sys/dev/sdmmc/sdmmc_cis.c
+e2af54977f4743959d166f9db89fbd2713312846f370eb8abf4f1bcb2dddd639  sys/dev/sdmmc/sdmmc_io.c
+51ee5e9377be91eb5cd045852c42069029a5df8523b46e35472ff645f62c3b0a  sys/dev/sdmmc/if_bwfm_sdio.c
+8c20cb2b7355297e955faebf9a1bb6be0a475cc1023704139e5ad00f08ed5b12  sys/dev/ic/bwfm.c
+9af345f1ef046701e879f5b606e96626d91ae2638b51bf07995435f5ed805bff  sys/dev/ic/bwfmreg.h
+086dbee61f5aef29fd62bfbfca1a0624d64250a702b34a98c0e69a0a6fb795f8  sys/dev/fdt/simplefb.c
+b8efde0f2f475e2f43c82898c2a73c6c82f3adce34b72e84104222d01f156cc3  sys/arch/arm/fdt/arm_simplefb.c
+9680670ec2eababcafa97925a1f963de2dd7496a9a7a8f2f54ae142a440b9654  sys/dev/wsfb/genfb.c
+a5f79575693eb0c88954f540699b702ca7ebea892b85ddc43e2bc39a48d965c6  sys/dev/rasops/rasops.c
+1cdd2aa542af5b0850bde012742797146510a3ab3c192890e26589361d3b2acc  sys/arch/arm/samsung/exynos_uart.c

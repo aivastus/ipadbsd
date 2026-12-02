@@ -1,0 +1,72 @@
+/dts-v1/;
+
+/*
+ * Minimal Apple A5 (S5L8940X) device tree for NetBSD bring-up on the
+ * iPad 2.  Only what milestone 1 needs: CPUs, memory, the console UART,
+ * AIC1 and the 24 MHz watchdog counter.  Addresses come from the K93AP
+ * device tree (Project Cascadia, devices/a5/dts/k93ap.dts).
+ */
+
+/ {
+	compatible = "apple,k93ap", "apple,s5l8940x";
+	model = "Apple iPad 2 (iPad2,1, K93AP)";
+	#address-cells = <1>;
+	#size-cells = <1>;
+	interrupt-parent = <&aic>;
+
+	chosen {
+		stdout-path = &uart0;
+	};
+
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x80000000 0x1f6fc000>;
+	};
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		cpu0: cpu@900 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a9";
+			reg = <0x900>;
+		};
+	};
+
+	refclk24mhz: refclk24mhz {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <24000000>;
+	};
+
+	soc@30000000 {
+		compatible = "simple-bus";
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges = <0 0x30000000 0x10000000>;
+
+		aic: interrupt-controller@f200000 {
+			compatible = "aic,1";
+			reg = <0xf200000 0x10000>;
+			interrupt-controller;
+			#interrupt-cells = <3>;
+		};
+
+		uart0: serial@2500000 {
+			compatible = "apple,s5l-uart", "samsung,s3c6400-uart";
+			reg = <0x2500000 0x1000>;
+			interrupts = <0 21 4>;
+			clocks = <&refclk24mhz>, <&refclk24mhz>;
+			clock-names = "uart", "clk_uart_baud0";
+			status = "okay";
+		};
+
+		wdt: timer@f103020 {
+			compatible = "apple,s5l8940x-wdt-timer";
+			reg = <0xf103020 0x10>;
+			clock-frequency = <24000000>;
+			status = "okay";
+		};
+	};
+};

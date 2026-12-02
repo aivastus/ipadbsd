@@ -15,6 +15,8 @@
   iBEC and the bundle loader leave in the registers and caches
 - [First boot on hardware](docs/netbsd-a5-hardware-bringup.md) — the probe
   first, then the NetBSD bundle, and how a hang comes back
+- [A5 port provenance](docs/netbsd-a5-port-provenance.md) — the port's upstream
+  base, the 29 recorded files and `tools/verify-a5-port.py`
 
 ## Background research
 
