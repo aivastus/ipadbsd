@@ -203,9 +203,11 @@ ssh_d13 "$CC -mfloat-abi=soft -nostdlib -static \
 	-Wl,-z,common-page-size=0x1000 /tmp/a5-ramdisk-init.S -o /tmp/a5-init"
 ssh_d13 "$CC -static -O2 -fno-pie -no-pie --sysroot=$D13_DESTDIR \
 	/tmp/a5-ramdisk-init-real.c -o /tmp/a5-init-real"
-scp -q "$ROOT/tools/a5-console-type.c" "$D13:/tmp/"
+scp -q "$ROOT/tools/a5-console-type.c" "$ROOT/tools/a5-fbshot.c" "$D13:/tmp/"
 ssh_d13 "$CC -static --sysroot=$D13_DESTDIR \
-	/tmp/a5-console-type.c -o /tmp/a5-console-type"
+	/tmp/a5-console-type.c -o /tmp/a5-console-type && \
+	$CC -static -O2 -Wall -Werror --sysroot=$D13_DESTDIR \
+	/tmp/a5-fbshot.c -o /tmp/a5-fbshot"
 
 echo "== ramdisk utilities =="
 scp -q "$ROOT/tools/a5-ramdisk-tools.mk" "$ROOT/tools/a5-ramdisk-tools.list" \
@@ -286,6 +288,9 @@ awk '/^PROG / { for (i = 2; i <= NF; i++) print $i }' /tmp/a5-ramdisk-tools.list
 	esac
 done
 ln -sf /bin/ramdisk-tools "$R/bin/uname"
+cp /tmp/a5-fbshot "$R/usr/bin/fbshot"
+"$STRIP" "$R/usr/bin/fbshot"
+chmod 755 "$R/usr/bin/fbshot"
 cp "$O/external/bsd/top/bin/top" "$R/usr/bin/top"
 cp "$O/external/bsd/less/bin/less/less" "$R/usr/bin/less"
 cp "$O/external/bsd/nvi/usr.bin/nvi/vi" "$R/usr/bin/vi"

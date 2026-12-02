@@ -9,6 +9,7 @@ app-launch watchdog cannot kill kloader), and execs /usr/bin/netbsd.
 
 import argparse
 import pathlib
+import re
 import struct
 import subprocess
 import tempfile
@@ -32,11 +33,11 @@ _start:
     bcs .Ldone
     mov r12, #6             @ SYS_close
     svc #0x80
-    @ Hold the iOS launch splash screen (NetBSD logo) visible for 15 s while
-    @ org.netbsd.ipad.bootd -> kloader -> iBEC.upgrade takes over.
-    @ select(0, NULL, NULL, NULL, {15, 0}) (SYS_select = 93)
+    @ Hold the iOS launch splash screen (NetBSD logo) visible for 45 s while
+    @ org.netbsd.ipad.bootd -> ios-netbsd-direct -> kloader takes over.
+    @ select(0, NULL, NULL, NULL, {45, 0}) (SYS_select = 93)
     sub sp, sp, #16
-    mov r0, #15
+    mov r0, #45
     mov r1, #0
     str r0, [sp, #0]
     str r1, [sp, #4]
@@ -317,17 +318,55 @@ def build_macho(elf_section_py: pathlib.Path, asm_src: str) -> bytes:
     return bytes(out)
 
 
+def decode_logo_inc(inc_path: pathlib.Path) -> Image.Image:
+    """Decode the 480x368 RLE NetBSD flag from tools/a5-boot-logo.inc as RGBA."""
+    txt = inc_path.read_text()
+    raw_w = int(re.search(r"LOGO_RAW_W\s+(\d+)", txt).group(1))
+    raw_h = int(re.search(r"LOGO_RAW_H\s+(\d+)", txt).group(1))
+    bg_hex = int(re.search(r"LOGO_BG_COLOR\s+(0x[0-9a-fA-F]+)", txt).group(1), 16)
+    pal = [int(x, 16) for x in re.findall(r"\.word\s+(0x[0-9a-fA-F]+)", txt)]
+    rle = [int(x, 16) for x in re.findall(r"0x[0-9a-fA-F]{2}", txt.split("logo_rle:")[1])]
+    pix: list[int] = []
+    i = 0
+    while i < len(rle):
+        b = rle[i]
+        i += 1
+        c = b & 0xF
+        if b < 0x80:
+            run = ((b >> 4) & 7) + 1
+        else:
+            run = rle[i]
+            i += 1
+        pix.extend([c] * run)
+    pw, ph = raw_h, raw_w
+    im = Image.new("RGBA", (pw, ph), (0, 0, 0, 0))
+    px = im.load()
+    for ry in range(raw_h):
+        for rx in range(raw_w):
+            c = pal[pix[ry * raw_w + rx]]
+            if c == bg_hex:
+                px[ry, ph - 1 - rx] = (0, 0, 0, 0)
+            else:
+                px[ry, ph - 1 - rx] = ((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF, 255)
+    return im
+
+
 def render_centered(logo: Image.Image, w: int, h: int, pad_frac: float,
                     bg_rgb: tuple[int, int, int],
                     subtitle: str | None = None,
-                    fg_rgb: tuple[int, int, int] = (204, 204, 204)) -> Image.Image:
+                    fg_rgb: tuple[int, int, int] = (204, 204, 204),
+                    allow_upscale: bool = True) -> Image.Image:
     canvas = Image.new("RGB", (w, h), bg_rgb)
     max_w = max(1, round(w * (1.0 - 2.0 * pad_frac)))
     max_h = max(1, round(h * (1.0 - 2.0 * pad_frac)))
     scale = min(max_w / logo.width, max_h / logo.height)
+    if not allow_upscale:
+        scale = min(1.0, scale)
     nw = max(1, round(logo.width * scale))
     nh = max(1, round(logo.height * scale))
-    resized = logo.resize((nw, nh), Image.Resampling.LANCZOS)
+    resized = logo if (nw == logo.width and nh == logo.height) else logo.resize(
+        (nw, nh), Image.Resampling.LANCZOS
+    )
     ly = (h - nh) // 2 - (36 if subtitle else 0)
     canvas.paste(resized, ((w - nw) // 2, max(0, ly)))
     if subtitle:
@@ -353,8 +392,10 @@ def render_centered(logo: Image.Image, w: int, h: int, pad_frac: float,
 
 
 def main() -> int:
+    repo_tools = pathlib.Path(__file__).resolve().parent
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--logo", required=True, help="Source NetBSD logo PNG")
+    ap.add_argument("--logo", default=str(repo_tools / "a5-boot-logo.inc"),
+                    help="Source NetBSD logo PNG or a5-boot-logo.inc (default: tools/a5-boot-logo.inc)")
     ap.add_argument("--bg", default="ffffff",
                     help="Hex RGB background color (default: ffffff for iOS 9 light theme)")
     ap.add_argument("--out", default="build/ios/NetBSD.app",
@@ -364,11 +405,14 @@ def main() -> int:
     bg_val = int(args.bg.removeprefix("0x").removeprefix("#"), 16)
     bg_rgb = ((bg_val >> 16) & 0xFF, (bg_val >> 8) & 0xFF, bg_val & 0xFF)
 
-    repo_tools = pathlib.Path(__file__).resolve().parent
     out = pathlib.Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
 
-    im = Image.open(args.logo).convert("RGBA")
+    logo_path = pathlib.Path(args.logo)
+    if logo_path.suffix == ".inc":
+        im = decode_logo_inc(logo_path)
+    else:
+        im = Image.open(logo_path).convert("RGBA")
     bg = Image.new("RGBA", im.size, (*bg_rgb, 255))
     logo = Image.alpha_composite(bg, im).convert("RGB")
 
@@ -398,13 +442,13 @@ def main() -> int:
     splash_logo = Image.alpha_composite(
         Image.new("RGBA", im.size, (*splash_bg, 255)), im
     ).convert("RGB")
-    sub = "Press Home to boot NetBSD"
-    render_centered(splash_logo, 768, 1024, 0.22, splash_bg, sub).save(
-        out / "Default-Portrait.png"
-    )
-    render_centered(splash_logo, 1024, 768, 0.25, splash_bg, sub).save(
-        out / "Default-Landscape.png"
-    )
+    sub = "Booting NetBSD..."
+    render_centered(
+        splash_logo, 768, 1024, 0.18, splash_bg, sub, allow_upscale=False
+    ).save(out / "Default-Portrait.png")
+    render_centered(
+        splash_logo, 1024, 768, 0.20, splash_bg, sub, allow_upscale=False
+    ).save(out / "Default-Landscape.png")
 
     print(f"Built {out} ({len(list(out.iterdir()))} files)")
     return 0
